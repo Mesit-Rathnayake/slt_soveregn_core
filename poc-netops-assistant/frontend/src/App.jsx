@@ -146,6 +146,7 @@ export default function App() {
         ) : (
           <ChatView
             userRole={userRole}
+            accountNumber={accountNumber}
             serviceSegment={serviceSegment}
             authToken={authToken}
             messages={messages}

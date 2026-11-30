@@ -1621,6 +1621,66 @@ def test_dynamic_aws_kb_score_threshold_filters_noise_chunks():
         assert merged_ok["chunks"][0]["score"] >= 0.42
 
 
+def test_existing_customer_persistent_chat_history_and_idor():
+    """Existing Customer chats persist in SQLite, can be listed/reloaded/deleted, and enforce IDOR."""
+    import pytest
+    from fastapi import HTTPException
+    from api.server import (
+        chat,
+        list_customer_chats,
+        get_customer_chat,
+        delete_customer_chat,
+        ChatRequest,
+        token_manager,
+        rate_limiter,
+    )
+
+    rate_limiter.reset()
+    tok_a = token_manager.issue_token(
+        role="Existing Customer", subject="0112456789", service_segment="Fibre", display_name="Kasun"
+    )
+    tok_b = token_manager.issue_token(
+        role="Existing Customer", subject="0112889941", service_segment="Broadband", display_name="Nadeesha"
+    )
+
+    # 1. Customer A sends a chat message -> persisted automatically
+    res = chat(
+        ChatRequest(
+            user_input="What Fibre packages are under Rs. 5,000?",
+            user_role="Existing Customer",
+            service_segment="Fibre",
+            account_id="0112456789",
+            inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        ),
+        authorization=f"Bearer {tok_a}",
+    )
+    sid = res.get("chat_session_id")
+    assert sid
+
+    # 2. Customer A lists & reloads the saved conversation
+    listed = list_customer_chats("0112456789", authorization=f"Bearer {tok_a}")
+    assert any(s["session_id"] == sid for s in listed["sessions"])
+
+    loaded = get_customer_chat("0112456789", sid, authorization=f"Bearer {tok_a}")
+    assert loaded["session_id"] == sid
+    assert len(loaded["messages"]) == 1
+    assert "fibre" in loaded["messages"][0]["user_input"].lower()
+
+    # 3. IDOR check: Customer B CANNOT list, read, or delete Customer A's chats
+    with pytest.raises(HTTPException) as exc_list:
+        list_customer_chats("0112456789", authorization=f"Bearer {tok_b}")
+    assert exc_list.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc_del:
+        delete_customer_chat("0112456789", sid, authorization=f"Bearer {tok_b}")
+    assert exc_del.value.status_code == 403
+
+    # 4. Customer A deletes their saved session cleanly
+    deleted = delete_customer_chat("0112456789", sid, authorization=f"Bearer {tok_a}")
+    assert deleted["deleted"] is True
+
+
+
 
 
 

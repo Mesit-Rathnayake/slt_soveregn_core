@@ -1778,7 +1778,143 @@ textarea:focus-visible {
   cursor: not-allowed;
 }
 
+/* Saved Chat History Sidebar (Existing Customers Only) */
+.chat-layout-single {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.chat-layout-with-history {
+  width: 100%;
+  display: flex;
+  gap: 1rem;
+  align-items: stretch;
+}
+
+.chat-history-sidebar {
+  width: 265px;
+  flex-shrink: 0;
+  height: calc(100vh - 160px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chat-history-head {
+  padding: 0.9rem 1rem;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.chat-history-label {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--slt-blue);
+}
+
+.chat-new-btn {
+  padding: 8px 12px;
+  font-size: 0.83rem;
+}
+
+.chat-history-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-history-empty {
+  padding: 1.25rem 0.75rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.chat-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0.65rem 0.7rem;
+  border-radius: 9px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.chat-history-item:hover {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+}
+
+.chat-history-item.active {
+  background: var(--slt-blue-soft);
+  border-color: rgba(0, 86, 164, 0.28);
+}
+
+.chat-history-icon {
+  color: var(--slt-blue);
+  flex-shrink: 0;
+}
+
+.chat-history-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-history-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--slt-navy);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-history-sub {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.chat-delete-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+.chat-delete-btn:hover {
+  opacity: 1;
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
 @media (max-width: 860px) {
+  .chat-layout-with-history {
+    flex-direction: column;
+  }
+  .chat-history-sidebar {
+    width: 100%;
+    height: auto;
+    max-height: 220px;
+  }
   .gate-cards,
   .officer-split {
     grid-template-columns: 1fr;

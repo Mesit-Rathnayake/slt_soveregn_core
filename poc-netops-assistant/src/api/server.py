@@ -17,15 +17,18 @@ if str(SRC_DIR) not in sys.path:
 from agent.governance import SovereignGovernanceManager
 from agent.orchestrator import SLTMobitelUnifiedAgent
 from api.security import SovereignTokenManager, SlidingWindowRateLimiter
+from retrieval.chat_store import CustomerChatStore
 from retrieval.cloudfront_gateway import SLTCloudFrontEdgeGateway
 
 manuals_dir = BASE_DIR / "data" / "approved_manuals"
 audit_log_path = BASE_DIR / "data" / "audit_trail.jsonl"
+chat_db_path = BASE_DIR / "data" / "customer_chats.db"
 
 agent = SLTMobitelUnifiedAgent(manuals_dir=manuals_dir, enable_embeddings=False)
 if not hasattr(agent.rag.aws_kb_client, "cloudfront"):
     agent.rag.aws_kb_client.cloudfront = SLTCloudFrontEdgeGateway(env_path=BASE_DIR / ".env")
 governance = SovereignGovernanceManager(audit_log_path=audit_log_path)
+chat_store = CustomerChatStore(db_path=chat_db_path)
 token_manager = SovereignTokenManager()
 rate_limiter = SlidingWindowRateLimiter()
 
@@ -50,7 +53,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-User-Role"],
 )
 
@@ -129,6 +132,8 @@ class ChatRequest(BaseModel):
     user_input: str = Field(..., min_length=1, max_length=4000)
     user_role: str = Field(default="Existing Customer")
     service_segment: str = Field(default="Fibre")
+    account_id: str | None = Field(default=None)
+    session_id: str | None = Field(default=None)
     route_mode: str = Field(default="AUTO")
     inference_engine: str = Field(default_factory=lambda: os.getenv("AI_INFERENCE_MODE", "LOCAL_GROUNDED_RULE_ENGINE"))
     top_k: int = Field(default=3, ge=1, le=5)
@@ -361,7 +366,82 @@ def chat(
         engine_mode=turn_res["inference_mode"],
     )
 
+    # Persist chat turn for verified Existing Customers (New Customers remain stateless/anonymous)
+    if effective_role == "Existing Customer":
+        owner_account = ident["subject"] if ident["authenticated"] and ident["subject"] else (req.account_id or "")
+        norm_owner = chat_store.normalize_account(owner_account)
+        if norm_owner:
+            saved = chat_store.append_turn(
+                account_id=norm_owner,
+                user_input=req.user_input.strip(),
+                agent_response=turn_res,
+                session_id=req.session_id,
+                service_segment=effective_segment or "Fibre",
+                session_memory=turn_res.get("session_memory"),
+            )
+            turn_res["chat_session_id"] = saved["session_id"]
+            turn_res["chat_session_title"] = saved["title"]
+
     return turn_res
+
+
+def _verify_chat_owner(account_id: str, authorization: str | None, x_user_role: str) -> str:
+    ident = _resolve_identity(authorization, x_user_role)
+    if ident["role"] != "Existing Customer":
+        raise HTTPException(
+            status_code=403,
+            detail="Saved chat history is only available for verified Existing Customers.",
+        )
+    req_acc = chat_store.normalize_account(account_id)
+    if not req_acc:
+        raise HTTPException(status_code=400, detail="Valid connection number is required.")
+    if ident["authenticated"] and ident["subject"]:
+        sub_acc = chat_store.normalize_account(ident["subject"])
+        if req_acc != sub_acc:
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied: you may only access your own saved chats.",
+            )
+    return req_acc
+
+
+@app.get("/api/chats/{account_id}")
+def list_customer_chats(
+    account_id: str,
+    x_user_role: str = Header(default="Existing Customer"),
+    authorization: str | None = Header(default=None),
+):
+    owner_acc = _verify_chat_owner(account_id, authorization, x_user_role)
+    sessions = chat_store.list_sessions(owner_acc)
+    return {"account_id": owner_acc, "count": len(sessions), "sessions": sessions}
+
+
+@app.get("/api/chats/{account_id}/{session_id}")
+def get_customer_chat(
+    account_id: str,
+    session_id: str,
+    x_user_role: str = Header(default="Existing Customer"),
+    authorization: str | None = Header(default=None),
+):
+    owner_acc = _verify_chat_owner(account_id, authorization, x_user_role)
+    sess = chat_store.get_session(owner_acc, session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Saved chat session not found.")
+    return sess
+
+
+@app.delete("/api/chats/{account_id}/{session_id}")
+def delete_customer_chat(
+    account_id: str,
+    session_id: str,
+    x_user_role: str = Header(default="Existing Customer"),
+    authorization: str | None = Header(default=None),
+):
+    owner_acc = _verify_chat_owner(account_id, authorization, x_user_role)
+    deleted = chat_store.delete_session(owner_acc, session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Saved chat session not found.")
+    return {"deleted": True, "session_id": session_id}
 
 
 @app.get("/api/account/{account_id}")
