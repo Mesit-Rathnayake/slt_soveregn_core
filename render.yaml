@@ -20,6 +20,8 @@ services:
         value: gemini-3.8-flash
       - key: SLT_KB_DEFAULT_TOP_K
         value: "3"
+      - key: SLT_KB_MIN_SCORE
+        value: "0.42"
       - key: SLT_TOKEN_SECRET
         generateValue: true
       - key: GEMINI_API_KEY

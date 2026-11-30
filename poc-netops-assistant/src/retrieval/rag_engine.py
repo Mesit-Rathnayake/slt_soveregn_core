@@ -181,9 +181,16 @@ class SovereignNetOpsRAG:
                 "similarity_score": float(sec.get("similarity_score", 0.75))
             })
 
+        # Calibrated AWS KB cosine-similarity noise floor (live /prod/retrieve noise is ~0.36-0.38;
+        # genuine telecom matches score >= 0.45 raw / >= 0.50 reranked).
+        min_cloud_score = float(os.getenv("SLT_KB_MIN_SCORE", "0.42"))
+
         merged_chunks = []
         seen_texts = set()
         for c in cloud_chunks:
+            c_score = max(float(c.get("rerank_score", 0.0)), float(c.get("score", c.get("similarity_score", 0.0))))
+            if c_score < min_cloud_score:
+                continue
             txt = (c.get("content", "") or "").strip()[:80].lower()
             if txt and txt not in seen_texts:
                 seen_texts.add(txt)
@@ -195,12 +202,16 @@ class SovereignNetOpsRAG:
                 seen_texts.add(txt)
                 merged_chunks.append(c)
 
-        merged_chunks.sort(key=lambda x: float(x.get("score", x.get("similarity_score", 0.0))), reverse=True)
+        merged_chunks.sort(
+            key=lambda x: max(float(x.get("rerank_score", 0.0)), float(x.get("score", x.get("similarity_score", 0.0)))),
+            reverse=True,
+        )
         return {
             "query": query_text,
             "chunks": merged_chunks[:max(top_k, 3)],
             "count": len(merged_chunks[:max(top_k, 3)]),
-            "cloud_error": cloud_error
+            "cloud_error": cloud_error,
+            "min_score_applied": min_cloud_score,
         }
 
     def _invoke_llm(
@@ -348,14 +359,17 @@ class SovereignNetOpsRAG:
     )
 
     @classmethod
-    def _chunks_are_relevant_to_query(cls, query_text: str, chunks: list[dict], min_score: float = 0.35) -> bool:
+    def _chunks_are_relevant_to_query(cls, query_text: str, chunks: list[dict], min_score: float | None = None) -> bool:
         """
         Determines whether the retrieved AWS KB chunks actually contain knowledge relevant
-        to the user's question. Prevents dumping irrelevant chunks when the KB doesn't know,
-        while accepting valid AWS KB chunks whose cosine similarity is in the 0.35–0.65 range.
+        to the user's question using the calibrated AWS KB similarity score threshold
+        (SLT_KB_MIN_SCORE, default 0.42) combined with current-query lexical grounding.
         """
         if not chunks:
             return False
+
+        if min_score is None:
+            min_score = float(os.getenv("SLT_KB_MIN_SCORE", "0.42"))
 
         if cls._is_kb_summary_query(query_text):
             return True

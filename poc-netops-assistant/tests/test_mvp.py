@@ -1591,6 +1591,37 @@ def test_multiturn_out_of_domain_singlish_abstains():
     assert "don't have enough knowledge" in res2["answer_markdown"].lower()
 
 
+def test_dynamic_aws_kb_score_threshold_filters_noise_chunks():
+    """Low-score AWS KB noise chunks (< 0.42) are filtered out dynamically, while high-score matches pass."""
+    manuals_dir = BASE_DIR / "data" / "approved_manuals"
+    agent = SLTMobitelUnifiedAgent(manuals_dir=manuals_dir, enable_embeddings=False)
+
+    noisy_cloud = {
+        "query": "Recommend a good movie theater",
+        "chunks": [
+            {"doc_id": "AWS-KB-1", "content": "Sub title: Sathiya Obata", "score": 0.374, "rerank_score": 0.374},
+            {"doc_id": "AWS-KB-2", "content": "Samsung Galaxy A37 5G Rs. 227,699", "score": 0.361, "rerank_score": 0.361},
+        ],
+        "count": 2,
+    }
+    with patch.object(agent.rag.aws_kb_client, "retrieve", return_value=noisy_cloud):
+        merged = agent.rag.retrieve_from_aws_kb("Recommend a good movie theater", top_k=3)
+        assert merged["count"] == 0
+
+    strong_cloud = {
+        "query": "How do I check data balance?",
+        "chunks": [
+            {"doc_id": "AWS-KB-1", "content": "Dial #170# or open MySLT App to check data balance.", "score": 0.89, "rerank_score": 0.89},
+        ],
+        "count": 1,
+    }
+    with patch.object(agent.rag.aws_kb_client, "retrieve", return_value=strong_cloud):
+        merged_ok = agent.rag.retrieve_from_aws_kb("How do I check data balance?", top_k=3)
+        assert merged_ok["count"] >= 1
+        assert merged_ok["chunks"][0]["score"] >= 0.42
+
+
+
 
 
 
