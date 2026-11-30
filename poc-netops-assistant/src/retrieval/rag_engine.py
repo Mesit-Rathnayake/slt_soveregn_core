@@ -368,8 +368,17 @@ class SovereignNetOpsRAG:
             float(c.get("rerank_score", c.get("score", 0.0)))
             for c in chunks
         )
+        # Always measure lexical relevance against the CURRENT question (not appended context)
+        # so out-of-domain queries in a multi-turn chat never inherit relevance from prior turns.
+        has_troubleshoot_followup = cls._has_any_term(
+            current_q,
+            ("restarted", "rebooted", "slow", "working", "solved", "fixed", "resolved",
+             "socket", "outlet", "light", "lights", "led", "cable", "cables", "quota", "data",
+             "still", "button", "turned", "powered", "switched", "connected", "it", "that")
+        ) and "(context:" in query_text.lower()
+        relevance_source = query_text.lower() if has_troubleshoot_followup else current_q
         raw_words = [
-            w for w in re.findall(r"[a-zA-Z0-9]{2,}", query_text.lower())
+            w for w in re.findall(r"[a-zA-Z0-9]{2,}", relevance_source)
             if w not in cls.STOPWORDS and (len(w) >= 3 or w.isdigit())
         ]
         query_keywords = {cls._stem_token(w) for w in raw_words}
@@ -1008,17 +1017,18 @@ class SovereignNetOpsRAG:
                 r_text = " ".join(r).lower()
                 if any(w in r_text for w in q_keywords if len(w) >= 3):
                     matching_rows.append(r)
-            selected_rows = matching_rows if matching_rows else rows[:6]
-            formatted_bullets = []
-            for r in selected_rows[:6]:
-                if len(r) >= 3:
-                    formatted_bullets.append(f"**{r[0]}:** {r[1]} — {r[2]}" + (f" ({r[3]})" if len(r) > 3 else ""))
-                elif len(r) == 2:
-                    formatted_bullets.append(f"**{r[0]}:** {r[1]}")
-                else:
-                    formatted_bullets.append(" | ".join(r))
-            title = f"**{headers[0]} & Details:**" if headers else "Available packages:"
-            return title, formatted_bullets
+            if matching_rows or asks("package", "packages", "plan", "plans", "price", "prices", "fibre", "fiber", "ftth", "lte", "4g", "broadband", "peotv", "peo", "addon", "addons", "unlimited", "speed", "gb", "rs"):
+                selected_rows = matching_rows if matching_rows else rows[:6]
+                formatted_bullets = []
+                for r in selected_rows[:6]:
+                    if len(r) >= 3:
+                        formatted_bullets.append(f"**{r[0]}:** {r[1]} — {r[2]}" + (f" ({r[3]})" if len(r) > 3 else ""))
+                    elif len(r) == 2:
+                        formatted_bullets.append(f"**{r[0]}:** {r[1]}")
+                    else:
+                        formatted_bullets.append(" | ".join(r))
+                title = f"**{headers[0]} & Details:**" if headers else "Available packages:"
+                return title, formatted_bullets
 
         # 8B. Match Numbered Step sequences (Step 1, Step 2, ...) only for procedural queries
         is_procedural_q = asks("how", "step", "steps", "setup", "set up", "activate", "enable", "disable", "remove", "connect", "troubleshoot", "fix", "configure")

@@ -1571,6 +1571,26 @@ def test_most_expensive_fibre_followup_and_no_sop_leak():
     assert "tengige" not in ans2
 
 
+def test_multiturn_out_of_domain_singlish_abstains():
+    """Out-of-domain Singlish/casual questions after a package query must abstain cleanly."""
+    manuals_dir = BASE_DIR / "data" / "approved_manuals"
+    agent = SLTMobitelUnifiedAgent(manuals_dir=manuals_dir, enable_embeddings=False)
+    res1 = agent.run_agent(
+        "What are the 4G LTE broadband packages?",
+        route_mode="AUTO",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+    )
+    res2 = agent.run_agent(
+        "Oya mata kemathida",
+        route_mode="AUTO",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        conversation_history=[{"user_input": "What are the 4G LTE broadband packages?", "agent_response": res1}],
+        session_memory=res1.get("session_memory"),
+    )
+    assert res2["has_enough_knowledge"] is False
+    assert "don't have enough knowledge" in res2["answer_markdown"].lower()
+
+
 
 
 
