@@ -9,6 +9,7 @@ import {
   User,
   ShieldCheck,
   Loader2,
+  ArrowUpRight,
 } from 'lucide-react';
 import MarkdownText from './MarkdownText.jsx';
 
@@ -220,7 +221,8 @@ export default function ChatView({
             <div className="quick-grid">
               {prompts.map((p, idx) => (
                 <button key={idx} className="quick-chip" onClick={() => sendMessage(p)}>
-                  {p}
+                  <span>{p}</span>
+                  <ArrowUpRight size={15} className="quick-chip-arrow" />
                 </button>
               ))}
             </div>
@@ -286,8 +288,12 @@ export default function ChatView({
             <div className="avatar assistant">
               <Loader2 size={16} className="spin" />
             </div>
-            <div className="bubble assistant" style={{ color: '#64748b' }}>
-              Thinking...
+            <div className="bubble assistant" aria-label="Assistant is typing">
+              <div className="typing-dots">
+                <span />
+                <span />
+                <span />
+              </div>
             </div>
           </div>
         )}

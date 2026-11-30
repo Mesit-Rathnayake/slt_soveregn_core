@@ -387,18 +387,19 @@ export default function RoleGate({ onSelectRole }) {
           {/* Existing Customer Card (Clean Entry -> Redirects to Verification Page) */}
           <div className="role-card subscriber">
             <div>
+              <span className="role-card-eyebrow green">Subscriber Access</span>
               <div className="role-card-head">
                 <div className="role-icon-box green">
-                  <UserCheck size={19} />
+                  <UserCheck size={18} />
                 </div>
                 <h2>Existing Customer</h2>
               </div>
               <p className="role-desc">
-                Enter your registered connection number to verify via SMS or Email OTP. Your
-                service type is detected automatically.
+                Sign in with your registered connection number via SMS or Email OTP. Your service
+                type is detected automatically.
               </p>
 
-              <ul className="feature-list" style={{ marginBottom: '1.1rem' }}>
+              <ul className="feature-list" style={{ marginBottom: '1.15rem' }}>
                 <li>
                   <CheckCircle2 size={15} className="ok" /> View data quota, bill balance &amp; credit limit
                 </li>
@@ -439,12 +440,13 @@ export default function RoleGate({ onSelectRole }) {
             </form>
           </div>
 
-          {/* New Customer Card (Unchanged) */}
+          {/* New Customer Card (Unchanged flow, Hallmark typography) */}
           <div className="role-card visitor">
             <div>
+              <span className="role-card-eyebrow blue">Explore Plans</span>
               <div className="role-card-head">
                 <div className="role-icon-box blue">
-                  <UserPlus size={19} />
+                  <UserPlus size={18} />
                 </div>
                 <h2>New Customer</h2>
               </div>
@@ -498,17 +500,11 @@ export default function RoleGate({ onSelectRole }) {
             <form onSubmit={handleOfficerRequestOtp} className="staff-panel-controls" style={{ width: '100%' }}>
               <input
                 type="text"
+                className="staff-input"
                 value={officerStaffId}
                 onChange={(e) => setOfficerStaffId(e.target.value)}
                 placeholder="Enter SLT Staff ID (e.g. TO-101)"
                 required
-                style={{
-                  flex: '1 1 210px',
-                  padding: '9px 12px',
-                  border: '1px solid #cbd5e1',
-                  borderRadius: 9,
-                  fontSize: '0.88rem',
-                }}
               />
               <div style={{ display: 'inline-flex', gap: 6 }}>
                 <button
