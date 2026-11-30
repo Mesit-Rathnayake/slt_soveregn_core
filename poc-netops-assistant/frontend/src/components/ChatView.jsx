@@ -200,9 +200,12 @@ export default function ChatView({
   return (
     <div className="chat-wrapper">
       <div className="chat-toolbar">
-        <div>
-          <strong>SLTMobitel AI Assistant</strong>{' '}
-          <span style={{ color: '#64748b' }}>· 24/7 Customer Support</span>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <span className="live-pulse-dot" />
+          <strong>SLTMobitel AI Assistant</strong>
+          <span style={{ color: '#64748b', fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>
+            // LIVE SUPPORT
+          </span>
         </div>
         <button className="btn btn-ghost" onClick={resetChat}>
           <RotateCcw size={14} /> New Chat

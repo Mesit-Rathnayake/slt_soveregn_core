@@ -373,7 +373,9 @@ export default function RoleGate({ onSelectRole }) {
 
       <section className="gate-hero">
         <div className="gate-hero-content">
-          <div className="gate-hero-tag">SLTMobitel · The Connection</div>
+          <div className="gate-hero-tag">
+            <span className="live-pulse-dot" /> SLTMobitel AI Core · Online
+          </div>
           <h1>How can we help you today?</h1>
           <p>
             Enter your registered connection number to verify and access your account, billing, and
