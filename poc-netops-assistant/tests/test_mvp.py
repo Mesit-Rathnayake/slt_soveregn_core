@@ -1793,8 +1793,13 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
     # 1. Contact preview returns partially masked mobile & email
     preview = gw.get_contact_preview("0112456789")
     assert "***" in preview["masked_mobile"]
-    assert "***" in preview["masked_email"]
+    assert "****" in preview["masked_email"]
     assert "@" in preview["masked_email"]
+
+    # 1b. Masking helper preserves visible chars on pre-masked upstream X-strings and formats unmasked cleanly
+    assert gw._mask_contact("samanrox@gmail.com", "EMAIL") == "sa****@gmail.com"
+    assert gw._mask_contact("XXXXXXox@gmail.com", "EMAIL") == "****ox@gmail.com"
+    assert gw._mask_contact("077XXXX808", "SMS") == "077***808"
 
     # 2. Request OTP returns timer, cooldown, and max attempts
     sent = gw.request_otp("0112456789", "SMS")

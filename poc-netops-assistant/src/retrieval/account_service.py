@@ -308,10 +308,22 @@ class SLTCustomerAccountGateway:
 
     @staticmethod
     def _mask_contact(value: str, channel: str) -> str:
-        if channel.upper() == "EMAIL" and "@" in value:
-            local, domain = value.split("@", 1)
-            return f"{local[:2]}***@{domain}"
-        digits = re.sub(r"\D", "", value)
+        val = str(value or "").strip()
+        if channel.upper() == "EMAIL" and "@" in val:
+            local, domain = val.split("@", 1)
+            # If already masked by upstream (e.g. XXXXXXox@gmail.com or sa***@gmail.com),
+            # preserve visible characters and normalize mask runs to '****' (never turn XX... into XX***!).
+            if "*" in local or re.search(r"[xX]{2,}", local):
+                cleaned_local = re.sub(r"[xX*]{2,}", "****", local)
+                return f"{cleaned_local}@{domain}"
+            prefix = local[:2] if len(local) >= 2 else local[:1]
+            return f"{prefix}****@{domain}"
+
+        # If phone/SMS is already masked by upstream (e.g. 077XXXX808 or XXXXXX8808), preserve visible digits
+        if "*" in val or re.search(r"[xX]{2,}", val):
+            return re.sub(r"[xX*]{2,}", "***", val)
+
+        digits = re.sub(r"\D", "", val)
         if len(digits) >= 7:
             return f"{digits[:3]} *** {digits[-4:]}"
         return "***"
@@ -471,26 +483,24 @@ class SLTCustomerAccountGateway:
                 if session_id:
                     masked = self._extract_mcp_str(
                         data,
+                        "email" if ch == "EMAIL" else "mobile",
+                        "masked_email" if ch == "EMAIL" else "masked_mobile",
                         "masked_contact",
                         "maskedContact",
                         "masked_destination",
-                        "masked_mobile" if ch == "SMS" else "masked_email",
                         "contact",
-                        "email" if ch == "EMAIL" else "mobile",
                     )
                     if not masked and raw_text:
                         m_email = re.search(r"[A-Za-z0-9._*+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw_text)
-                        m_phone = re.search(r"(?:\+?94|0)\d[\d*\s-]{6,12}\d", raw_text)
+                        m_phone = re.search(r"(?:\+?94|0|X{2,})[\dXx*\s-]{5,12}\d", raw_text)
                         if ch == "EMAIL" and m_email:
                             masked = m_email.group(0)
                         elif m_phone:
                             masked = m_phone.group(0).strip()
                     if not masked:
                         masked = self._mask_contact(digits, ch)
-                    elif "@" in masked and "*" not in masked:
-                        masked = self._mask_contact(masked, "EMAIL")
-                    elif ch == "SMS" and "*" not in masked:
-                        masked = self._mask_contact(masked, "SMS")
+                    else:
+                        masked = self._mask_contact(masked, ch)
 
                     sub_guess = self._lookup_subscriber_record(digits)
                     expires_at = now + self.OTP_TTL_SECONDS
