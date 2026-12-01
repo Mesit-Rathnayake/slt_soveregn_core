@@ -40,48 +40,33 @@ function themeFor(category) {
 
 let gaugeIdSeq = 0;
 
-function ArcGauge({
-  pct = 0,
-  size = 196,
-  strokeWidth = 14,
-  valueLabel = '',
-  subLabel = '',
-  compact = false,
-  from = '#50b848',
-  to = '#22d3ee',
-  dark = false,
-}) {
-  const [gid] = useState(() => `arcg-${++gaugeIdSeq}`);
+function DonutRing({ pct = 0, size = 224, strokeWidth = 18, from = '#0099ff', to = '#22d3ee' }) {
+  const [gid] = useState(() => `myslt-ring-${++gaugeIdSeq}`);
   const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
   const r = (size - strokeWidth) / 2;
   const cx = size / 2;
   const cy = size / 2;
   const circumference = 2 * Math.PI * r;
-  const arcLength = circumference * (240 / 360); // 240-degree open arc
-  const dashOffset = arcLength * (1 - safePct / 100);
-  const empty = safePct <= 0.5;
-  const startColor = empty ? '#ef4444' : from;
-  const endColor = empty ? '#f87171' : to;
+  const dashOffset = circumference * (1 - safePct / 100);
+  const empty = safePct <= 0.4;
 
   return (
-    <div className="arc-gauge-wrap" style={{ width: size, height: size * 0.86 }}>
+    <div className="myslt-donut-wrap" style={{ width: size, height: size }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="arc-gauge-svg">
         <defs>
-          <linearGradient id={gid} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor={startColor} />
-            <stop offset="100%" stopColor={endColor} />
+          <linearGradient id={gid} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={from} />
+            <stop offset="100%" stopColor={to} />
           </linearGradient>
         </defs>
-        <g transform={`rotate(150 ${cx} ${cy})`}>
+        <g transform={`rotate(-90 ${cx} ${cy})`}>
           <circle
             cx={cx}
             cy={cy}
             r={r}
-            fill="none"
-            stroke={empty ? 'rgba(239, 68, 68, 0.22)' : dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(14, 42, 71, 0.08)'}
+            fill="rgba(6, 33, 71, 0.55)"
+            stroke="rgba(56, 152, 236, 0.34)"
             strokeWidth={strokeWidth}
-            strokeDasharray={`${arcLength} ${circumference}`}
-            strokeLinecap="round"
           />
           {!empty && (
             <circle
@@ -91,18 +76,18 @@ function ArcGauge({
               fill="none"
               stroke={`url(#${gid})`}
               strokeWidth={strokeWidth}
-              strokeDasharray={`${arcLength} ${circumference}`}
+              strokeDasharray={circumference}
               strokeDashoffset={dashOffset}
               strokeLinecap="round"
-              className={dark ? 'arc-glow' : ''}
-              style={{ transition: 'stroke-dashoffset 0.9s cubic-bezier(0.22, 1, 0.36, 1)' }}
+              className="arc-glow"
+              style={{ transition: 'stroke-dashoffset 0.8s cubic-bezier(0.22, 1, 0.36, 1)' }}
             />
           )}
         </g>
       </svg>
-      <div className={`arc-gauge-center ${compact ? 'compact' : ''} ${dark ? 'dark' : ''}`}>
-        <div className="arc-gauge-value">{valueLabel}</div>
-        {subLabel && <div className="arc-gauge-sub">{subLabel}</div>}
+      <div className="myslt-donut-center">
+        <div className="myslt-donut-pct">{Math.round(safePct)}%</div>
+        <div className="myslt-donut-lbl">REMAINING</div>
       </div>
     </div>
   );
@@ -354,19 +339,21 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
       expiry_date: '',
     };
   const secondaryBuckets = dataBuckets.filter((b) => b !== primaryBucket);
-  const dataPct =
-    primaryBucket.limit > 0
-      ? Math.min(100, Math.max(0, Math.round((Number(primaryBucket.remaining) / Number(primaryBucket.limit)) * 100)))
+  const allBuckets = [primaryBucket, ...secondaryBuckets];
+  const safeSelectedIdx =
+    pinnedBucketIdx !== null && pinnedBucketIdx >= 0 && pinnedBucketIdx < allBuckets.length
+      ? pinnedBucketIdx
       : 0;
-  const primaryTone = getArcColor(dataPct);
-  const poolSegments = [primaryBucket, ...secondaryBuckets]
-    .filter((b) => Number(b.remaining) > 0)
-    .map((b) => {
-      const t = themeFor(b === primaryBucket ? 'Main Package' : b.category);
-      return { name: b === primaryBucket ? 'Main' : b.name, remaining: Number(b.remaining), from: t.from, to: t.to };
-    });
-  const totalAvailable = poolSegments.reduce((s, x) => s + x.remaining, 0);
-  const totalPool = [primaryBucket, ...secondaryBuckets].length > 1 ? totalAvailable : 0;
+  const activeBucket = allBuckets[safeSelectedIdx] || primaryBucket;
+  const activePct =
+    activeBucket.limit > 0
+      ? Math.min(100, Math.max(0, (Number(activeBucket.remaining) / Number(activeBucket.limit)) * 100))
+      : 0;
+  const activeTheme = themeFor(activeBucket === primaryBucket ? 'Main Package' : activeBucket.category);
+  const extraGbRemaining = secondaryBuckets
+    .filter((b) => b.category === 'Extra GB')
+    .reduce((s, b) => s + Number(b.remaining || 0), 0);
+  const isThrottled = Number(primaryBucket.remaining || 0) <= 0 && extraGbRemaining <= 0;
   const planTitle =
     typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
       ? profile.subscribed_package.split('(')[0].replace(/_/g, ' ').trim()
@@ -378,17 +365,21 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const extraGbOffers = Array.isArray(profile?.available_extra_gb) ? profile.available_extra_gb : [];
   const vasOffers = Array.isArray(profile?.available_vas_bundles) ? profile.available_vas_bundles : [];
   const toggleDrawer = (key) => setOpenDrawer((prev) => (prev === key ? null : key));
+  const openAddonSection = (tabKey) => {
+    setAddonTab(tabKey);
+    setOpenDrawer('addons');
+  };
 
   return (
     <div>
-      {/* Clean Sub-Navigation to Avoid Long Page Clutter */}
+      {/* Clean Sub-Navigation */}
       <div className="subtabs" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
           <button
             className={`subtab ${subTab === 'overview' ? 'active' : ''}`}
             onClick={() => setSubTab('overview')}
           >
-            <Activity size={15} /> Account &amp; Tickets
+            <Activity size={15} /> Summary &amp; Usage
           </button>
           <button
             className={`subtab ${subTab === 'report' ? 'active' : ''}`}
@@ -413,215 +404,158 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
         </button>
       </div>
 
-      {/* TIER 1: Hero Primary Quota Glass Card + Account & Billing Summary */}
+      {/* MySLT Reference Dashboard Shell */}
       {subTab === 'overview' && profile && (
-        <section className="quota-hero-glass">
-          <span className="hero-orb hero-orb-a" aria-hidden="true" />
-          <span className="hero-orb hero-orb-b" aria-hidden="true" />
-          <div className="quota-hero-left">
-            <div className="quota-hero-eyebrow">
-              <span className="live-pulse-dot" />
-              <span>Primary Data Quota · {profile.service_segment || serviceSegment}</span>
-              <span
-                className="quota-health-pill"
-                style={{ background: primaryTone.soft, color: primaryTone.stroke, borderColor: primaryTone.stroke }}
-              >
-                {dataPct}% left · {primaryTone.label}
-              </span>
+        <div className="myslt-shell">
+          {/* Top Package Status + Action Strip */}
+          <div className="myslt-top-strip">
+            <div className="myslt-pkg-box">
+              <div><strong>Package :</strong> {planTitle}</div>
+              <div>
+                <strong>Status :</strong>{' '}
+                <span className="myslt-active-tag">{profile.connection_status}</span>
+              </div>
+              <div>
+                <strong>Account :</strong> <code>{profile.account_id}</code> · {profile.customer_name}
+              </div>
             </div>
 
-            <div className="quota-hero-gauge-row">
-              <ArcGauge
-                pct={dataPct}
-                size={212}
-                strokeWidth={16}
-                valueLabel={`${primaryBucket.remaining} ${primaryBucket.unit}`}
-                subLabel={`of ${primaryBucket.limit} ${primaryBucket.unit}`}
-                from="#50b848"
-                to="#22d3ee"
-                dark
+            <button
+              type="button"
+              className="myslt-action-tile"
+              onClick={() => openAddonSection('extra_gb')}
+            >
+              Get Extra GB
+            </button>
+            <button
+              type="button"
+              className="myslt-action-tile"
+              onClick={() => openAddonSection('vas')}
+            >
+              Get Data Add-ons
+            </button>
+            <button
+              type="button"
+              className="myslt-action-tile"
+              onClick={() => setSubTab('report')}
+            >
+              Report a Fault
+            </button>
+          </div>
+
+          {/* 3-Column MySLT Usage + Billing Grid */}
+          <div className="myslt-main-grid">
+            {/* Left Vertical Quota Selector Stack */}
+            <div className="myslt-quota-tabs" role="tablist" aria-label="Data quota categories">
+              {allBuckets.map((b, idx) => {
+                const selected = safeSelectedIdx === idx;
+                const label = idx === 0 ? 'My Package' : b.name;
+                return (
+                  <button
+                    key={`${b.category}-${b.name}-${idx}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`myslt-qtab ${selected ? 'active' : ''}`}
+                    onClick={() => setPinnedBucketIdx(idx)}
+                    onMouseEnter={() => setPinnedBucketIdx(idx)}
+                  >
+                    <span className="myslt-qtab-title">{label}</span>
+                    <span className="myslt-qtab-sub">
+                      {Number(b.used || 0).toFixed(1)} used from {Number(b.limit || 0).toFixed(1)}{b.unit}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Center 360° Usage Donut Stage */}
+            <div className="myslt-ring-stage">
+              <div className="myslt-speed-banner">
+                Your speed is{' '}
+                <span className={`myslt-speed-pill ${isThrottled ? 'throttled' : 'normal'}`}>
+                  {isThrottled ? 'THROTTLED' : 'NORMAL'}
+                </span>{' '}
+                right now
+              </div>
+
+              <div className="myslt-stage-subtitle">
+                {safeSelectedIdx === 0 ? 'Any Time Usage' : `${activeBucket.name} (${activeBucket.category})`}
+              </div>
+
+              <DonutRing
+                pct={activePct}
+                size={218}
+                strokeWidth={18}
+                from={safeSelectedIdx === 0 ? '#0099ff' : activeTheme.from}
+                to={safeSelectedIdx === 0 ? '#22d3ee' : activeTheme.to}
               />
 
-              <div className="quota-hero-breakdown">
-                <div className="quota-plan-heading">{planTitle}</div>
-                {primaryBucket.expiry_date && (
-                  <div className="quota-expiry-line">Renews / Valid until: <strong>{primaryBucket.expiry_date}</strong></div>
-                )}
+              <div className="myslt-used-headline">
+                {Number(activeBucket.used || 0).toFixed(1)} {activeBucket.unit} USED OF{' '}
+                {Number(activeBucket.limit || 0).toFixed(1)} {activeBucket.unit}
+              </div>
+              <div className="myslt-rem-sub">
+                Remaining: <strong>{Number(activeBucket.remaining || 0).toFixed(1)} {activeBucket.unit}</strong>
+                {activeBucket.expiry_date ? ` · (Valid Till : ${activeBucket.expiry_date})` : ''}
+              </div>
+            </div>
 
-                <div className="quota-metric-strip">
-                  <div className="quota-metric-cell">
-                    <span>Remaining</span>
-                    <strong style={{ color: dataPct <= 15 ? '#fca5a5' : '#86efac' }}>
-                      {primaryBucket.remaining} {primaryBucket.unit}
-                    </strong>
-                  </div>
-                  <div className="quota-metric-cell">
-                    <span>Used</span>
-                    <strong>
-                      {Number(primaryBucket.used || 0).toFixed(1)} {primaryBucket.unit}
-                    </strong>
-                  </div>
-                  <div className="quota-metric-cell">
-                    <span>Total Limit</span>
-                    <strong>
-                      {primaryBucket.limit} {primaryBucket.unit}
-                    </strong>
-                  </div>
+            {/* Right Sidebar: Signature MySLT Green Billing Card + Quick Tiles */}
+            <div className="myslt-side-col">
+              <div className="myslt-bill-card">
+                <div className="myslt-bill-row">
+                  <span className="myslt-bill-label">
+                    {isCreditBalance ? 'Credit Balance :' : 'Total Payable :'}
+                  </span>
+                  <span className="myslt-bill-pill">
+                    Rs {rawBalance.toFixed(2)}
+                  </span>
                 </div>
-
-                {totalPool > 0 && (
-                  <div className="pool-bar-block">
-                    <div className="pool-bar-head">
-                      <span>Total data available</span>
-                      <strong>{totalAvailable.toFixed(1)} GB</strong>
-                    </div>
-                    <div className="pool-bar">
-                      {poolSegments.map((s, i) => (
-                        <span
-                          key={`${s.name}-${i}`}
-                          className="pool-seg"
-                          title={`${s.name}: ${s.remaining} GB left`}
-                          style={{
-                            width: `${(s.remaining / totalAvailable) * 100}%`,
-                            background: `linear-gradient(90deg, ${s.from}, ${s.to})`,
-                          }}
-                        />
-                      ))}
-                    </div>
-                    <div className="pool-legend">
-                      {poolSegments.map((s, i) => (
-                        <span key={`lg-${s.name}-${i}`}>
-                          <i style={{ background: s.from }} /> {s.name} · {s.remaining} GB
-                        </span>
-                      ))}
-                    </div>
+                {Number(profile.last_payment_rs) > 0 && (
+                  <div className="myslt-bill-meta">
+                    Last Paid: Rs. {Number(profile.last_payment_rs).toLocaleString()} · {profile.bill_due_date}
                   </div>
                 )}
-              </div>
-            </div>
-          </div>
-
-          <div className="quota-hero-right">
-            <div className="hero-side-block">
-              <span className="hero-side-label">Account &amp; Subscriber</span>
-              <div className="hero-side-id">{profile.account_id}</div>
-              <div className="hero-side-sub">
-                {profile.customer_name} ·{' '}
-                <strong style={{ color: '#86efac' }}>{profile.connection_status}</strong>
-              </div>
-            </div>
-
-            <div className="hero-side-divider" />
-
-            <div className="hero-side-block">
-              <span className="hero-side-label">Current Bill &amp; Balance</span>
-              <div className="hero-side-bill" style={isCreditBalance ? { color: '#86efac' } : undefined}>
-                {isCreditBalance
-                  ? `Rs. ${Math.abs(rawBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Credit`
-                  : `Rs. ${rawBalance.toLocaleString()}`}
-              </div>
-              <div className="hero-side-sub">
-                {isCreditBalance && (
-                  <span className="hero-credit-badge">PAID IN ADVANCE</span>
-                )}
-                Billed: <strong>{profile.bill_due_date}</strong>
-                {Number(profile.last_payment_rs) > 0
-                  ? ` · Last Paid: Rs. ${Number(profile.last_payment_rs).toLocaleString()}`
-                  : profile.is_mock_data
-                  ? ` · Avail. Credit: Rs. ${Number(profile.available_credit_rs || 0).toLocaleString()}`
-                  : ''}
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* TIER 2: Secondary Quotas & Individual Add-Ons (Partially Hidden -> Full Reveal on Hover or Click) */}
-      {subTab === 'overview' && profile && secondaryBuckets.length > 0 && (
-        <section className="quota-secondary-section">
-          <div className="section-mini-header">
-            <h3>
-              <Database size={16} /> Add-Ons, Extra GB &amp; Bonus Quotas ({secondaryBuckets.length})
-            </h3>
-            <span className="section-mini-hint">Hover or click any card to inspect full breakdown</span>
-          </div>
-
-          <div className="quota-peek-grid">
-            {secondaryBuckets.map((b, idx) => {
-              const pct = b.limit > 0 ? Math.min(100, Math.max(0, Math.round((b.remaining / b.limit) * 100))) : 0;
-              const tone = getArcColor(pct);
-              const theme = themeFor(b.category);
-              const isPinned = pinnedBucketIdx === idx;
-              return (
-                <div
-                  key={`${b.category}-${b.name}-${idx}`}
-                  role="button"
-                  tabIndex={0}
-                  className={`quota-peek-card ${isPinned ? 'expanded' : ''}`}
-                  style={{
-                    '--cat-from': theme.from,
-                    '--cat-to': theme.to,
-                    '--cat-tint': theme.tint,
-                    '--cat-ink': theme.ink,
-                  }}
-                  onClick={() => setPinnedBucketIdx(isPinned ? null : idx)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setPinnedBucketIdx(isPinned ? null : idx);
-                    }
-                  }}
-                >
-                  <div className="quota-peek-summary">
-                    <ArcGauge
-                      pct={pct}
-                      size={68}
-                      strokeWidth={7}
-                      valueLabel={`${pct}%`}
-                      compact
-                      from={theme.from}
-                      to={theme.to}
-                    />
-                    <div className="quota-peek-head">
-                      <span className="quota-peek-cat">{theme.tag}</span>
-                      <div className="quota-peek-name" title={b.name}>{b.name}</div>
-                      <div className="quota-peek-short">
-                        <strong style={{ color: pct <= 0 ? '#ef4444' : theme.ink }}>{b.remaining} {b.unit}</strong>
-                        <span> / {b.limit} {b.unit}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="quota-peek-reveal">
-                    <div className="quota-peek-stats">
-                      <div>
-                        <span>Used</span>
-                        <strong>{b.used} {b.unit}</strong>
-                      </div>
-                      <div>
-                        <span>Remaining</span>
-                        <strong style={{ color: pct <= 0 ? '#ef4444' : theme.ink }}>{b.remaining} {b.unit}</strong>
-                      </div>
-                      <div>
-                        <span>Total</span>
-                        <strong>{b.limit} {b.unit}</strong>
-                      </div>
-                    </div>
-                    <div className="progress-track" style={{ margin: '0.5rem 0 0.35rem' }}>
-                      <div
-                        className="progress-fill"
-                        style={{ width: `${pct}%`, background: `linear-gradient(90deg, ${theme.from}, ${theme.to})` }}
-                      />
-                    </div>
-                    <div className="quota-peek-expiry">
-                      {b.expiry_date ? <>Valid until <strong>{b.expiry_date}</strong></> : <>Status: <strong>{tone.label}</strong></>}
-                    </div>
-                  </div>
+                <div className="myslt-bill-actions">
+                  <button
+                    type="button"
+                    className="myslt-bill-btn"
+                    onClick={() => toggleDrawer('billing')}
+                  >
+                    Bill History
+                  </button>
+                  <button
+                    type="button"
+                    className="myslt-bill-btn"
+                    onClick={() => toggleDrawer('services')}
+                  >
+                    Services ({activeServices.length || 1})
+                  </button>
                 </div>
-              );
-            })}
+              </div>
+
+              <div className="myslt-quick-tiles">
+                <button type="button" className="myslt-qtile" onClick={() => toggleDrawer('billing')}>
+                  <Receipt size={20} />
+                  <span>Bills</span>
+                </button>
+                <button type="button" className="myslt-qtile" onClick={() => setSubTab('report')}>
+                  <Wrench size={20} />
+                  <span>Complaints</span>
+                </button>
+                <button type="button" className="myslt-qtile" onClick={() => openAddonSection('vas')}>
+                  <Database size={20} />
+                  <span>Add-Ons</span>
+                </button>
+                <button type="button" className="myslt-qtile" onClick={() => setSubTab('track')}>
+                  <Search size={20} />
+                  <span>Track Ticket</span>
+                </button>
+              </div>
+            </div>
           </div>
-        </section>
+        </div>
       )}
 
       {/* TIER 3: Progressive-Disclosure Glass Drawers (Billing History, Services, Available Add-Ons) */}
@@ -766,7 +700,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
           </h3>
 
           <div style={{ marginBottom: '1.15rem' }}>
-            <h4 style={{ fontSize: '0.84rem', color: '#0056a4', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
+            <h4 style={{ fontSize: '0.84rem', color: '#38bdf8', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
               Current Active Tickets ({profile.current_tickets?.length || 0})
             </h4>
             {profile.current_tickets?.length > 0 ? (

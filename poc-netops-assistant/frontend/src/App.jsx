@@ -79,7 +79,7 @@ export default function App() {
               SLT<span className="mobitel-text">MOBITEL</span>
             </span>
           </div>
-          <div className="topbar-sub" style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: 10 }}>
+          <div className="topbar-sub" style={{ borderLeft: '1px solid rgba(96, 165, 250, 0.28)', paddingLeft: 10 }}>
             {userRole === 'New Customer'
               ? 'Plans & Packages'
               : userRole === 'Technical Officer'

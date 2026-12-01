@@ -397,10 +397,10 @@ export default function RoleGate({ onSelectRole }) {
                     alignItems: 'center',
                     gap: '0.5rem',
                     flexWrap: 'wrap',
-                    padding: '0.5rem 0.75rem',
-                    borderRadius: '8px',
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
+                    padding: '0.55rem 0.8rem',
+                    borderRadius: '9px',
+                    background: 'rgba(6, 33, 71, 0.58)',
+                    border: '1px solid rgba(77, 166, 255, 0.28)',
                     fontSize: '0.78rem',
                     fontFamily: 'var(--font-mono, monospace)',
                   }}
@@ -410,7 +410,7 @@ export default function RoleGate({ onSelectRole }) {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.35rem',
-                      color: otpSecondsLeft <= 30 ? '#dc2626' : '#0e2a47',
+                      color: otpSecondsLeft <= 30 ? '#fca5a5' : '#e0f2fe',
                       fontWeight: 700,
                     }}
                   >
@@ -421,7 +421,7 @@ export default function RoleGate({ onSelectRole }) {
                   </span>
                   <span
                     style={{
-                      color: attemptsLeft <= 1 ? '#dc2626' : '#475569',
+                      color: attemptsLeft <= 1 ? '#fca5a5' : '#93c5fd',
                       fontWeight: 700,
                     }}
                   >

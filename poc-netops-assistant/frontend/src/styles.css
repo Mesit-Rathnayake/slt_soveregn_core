@@ -1,33 +1,37 @@
 :root {
-  /* Official SLTMobitel Brand Palette (slt.lk & MySLT) — Hallmark Refined */
-  --slt-navy: #0e2a47;
-  --slt-blue: #0056a4;
-  --slt-blue-dark: #003e78;
-  --slt-blue-soft: #eef5fc;
-  --slt-green: #50b848;
-  --slt-green-dark: #388e32;
-  --slt-green-soft: #effaf0;
-  --amber: #b45309;
-  --amber-soft: #fffbeb;
-  --danger: #dc2626;
-  --danger-soft: #fef2f2;
-  --bg: #f6f8fb;
-  --surface: #ffffff;
-  --surface-subtle: #f8fafc;
-  --border: rgba(14, 42, 71, 0.09);
-  --border-strong: rgba(14, 42, 71, 0.17);
-  --text: #0f1c2e;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  /* Official MySLT Dark-Blue Reference Palette (myslt.slt.lk) */
+  --slt-navy: #f1f7ff;
+  --slt-navy-deep: #062147;
+  --slt-royal: #0f3d7a;
+  --slt-tile: #16509c;
+  --slt-tile-hover: #1d62bd;
+  --slt-blue: #0095ff;
+  --slt-blue-dark: #0073d1;
+  --slt-blue-soft: rgba(0, 149, 255, 0.2);
+  --slt-green: #24b457;
+  --slt-green-dark: #199645;
+  --slt-green-soft: rgba(36, 180, 87, 0.2);
+  --amber: #fbbf24;
+  --amber-soft: rgba(245, 158, 11, 0.18);
+  --danger: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.18);
+  --bg: #062147;
+  --surface: rgba(13, 52, 105, 0.86);
+  --surface-subtle: rgba(8, 37, 79, 0.82);
+  --border: rgba(77, 166, 255, 0.25);
+  --border-strong: rgba(96, 178, 255, 0.4);
+  --text: #f8fafc;
+  --text-secondary: #c4dcf7;
+  --text-muted: #8cb6e3;
   --radius-sm: 8px;
   --radius-btn: 10px;
   --radius: 16px;
   --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --shadow-sm: 0 1px 2px rgba(14, 42, 71, 0.04), 0 4px 12px -2px rgba(14, 42, 71, 0.04);
-  --shadow-md: 0 1px 3px rgba(14, 42, 71, 0.05), 0 16px 36px -12px rgba(14, 42, 71, 0.11);
-  --shadow-hover: 0 2px 6px rgba(14, 42, 71, 0.06), 0 20px 44px -14px rgba(0, 86, 164, 0.16);
+  --shadow-sm: 0 4px 16px rgba(2, 12, 28, 0.3);
+  --shadow-md: 0 12px 36px rgba(2, 12, 28, 0.44);
+  --shadow-hover: 0 16px 44px rgba(0, 149, 255, 0.26);
 }
 
 * {
@@ -2520,5 +2524,613 @@ textarea:focus-visible {
   }
   .msg-row {
     max-width: 96%;
+  }
+}
+
+/* ==========================================================================
+   Official MySLT Dark-Blue Reference Theme & Dashboard Layout (myslt.slt.lk)
+   ========================================================================== */
+body,
+.app-shell,
+.gate-page {
+  background-color: #062147;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(22, 88, 176, 0.42) 0%, transparent 45%),
+    radial-gradient(circle at 88% 82%, rgba(36, 180, 87, 0.16) 0%, transparent 42%),
+    linear-gradient(160deg, #051b3b 0%, #072856 55%, #062147 100%);
+  color: #f8fafc;
+}
+
+.slt-utility-bar {
+  background: #041530;
+  border-bottom: 1px solid rgba(77, 166, 255, 0.16);
+  color: #bcd7f5;
+}
+
+.gate-nav,
+.topbar,
+.slt-footer {
+  background: rgba(8, 36, 78, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(77, 166, 255, 0.22);
+}
+
+.slt-wordmark {
+  color: #ffffff;
+}
+
+.slt-logo-icon {
+  background: linear-gradient(135deg, #0095ff 0%, #0062cc 100%);
+}
+
+.slt-logo-icon::after {
+  border-color: #08244e;
+}
+
+.page-shapes .shape {
+  background: rgba(24, 98, 194, 0.22);
+  border-color: rgba(77, 166, 255, 0.22);
+}
+
+.page-shapes .shape-3 {
+  background: rgba(36, 180, 87, 0.16);
+  border-color: rgba(74, 222, 128, 0.28);
+}
+
+.gate-hero-tag {
+  background: rgba(14, 58, 118, 0.82);
+  color: #e0f2fe;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.role-card,
+.verify-page-card,
+.panel-card,
+.glass-drawer-card,
+.chat-wrapper,
+.chat-history-sidebar,
+.staff-panel,
+.stat-card,
+.capacity-chip {
+  background: rgba(12, 49, 102, 0.82);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(77, 166, 255, 0.28);
+  color: #f8fafc;
+}
+
+.glass-drawer-card.open {
+  background: rgba(15, 58, 118, 0.92);
+  border-color: rgba(0, 149, 255, 0.5);
+}
+
+.glass-drawer-trigger {
+  color: #f8fafc;
+}
+
+.glass-drawer-trigger:hover {
+  background: rgba(0, 149, 255, 0.1);
+}
+
+.glass-count-pill {
+  background: rgba(0, 149, 255, 0.22);
+  color: #7dd3fc;
+}
+
+.nav-tab {
+  color: #bcd7f5;
+}
+
+.nav-tab:hover {
+  background: rgba(22, 80, 156, 0.65);
+  color: #ffffff;
+}
+
+.nav-tab.active,
+.subtab.active {
+  background: linear-gradient(135deg, #0099ff 0%, #0072db 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 153, 255, 0.35);
+}
+
+.subtabs {
+  background: rgba(9, 39, 84, 0.85);
+  border-color: rgba(77, 166, 255, 0.26);
+}
+
+.subtab {
+  color: #bcd7f5;
+}
+
+.subtab:hover:not(.active) {
+  background: rgba(22, 80, 156, 0.55);
+  color: #ffffff;
+}
+
+.role-badge {
+  background: rgba(36, 180, 87, 0.2);
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.38);
+}
+
+.switch-role-btn {
+  background: rgba(16, 62, 125, 0.78);
+  color: #e2e8f0;
+  border-color: rgba(96, 178, 255, 0.35);
+}
+
+.switch-role-btn:hover {
+  background: rgba(0, 149, 255, 0.25);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+/* Inputs, Channel Cards & Chat Surfaces on Dark Blue */
+.account-input-group input,
+.account-input-group select,
+.field input,
+.field select,
+.field textarea,
+.chat-input-bar input,
+.staff-input,
+.otp-code-input {
+  background: rgba(6, 28, 62, 0.82);
+  color: #ffffff;
+  border-color: rgba(86, 168, 250, 0.36);
+}
+
+.account-input-group input::placeholder,
+.field input::placeholder,
+.field textarea::placeholder,
+.chat-input-bar input::placeholder,
+.otp-code-input::placeholder {
+  color: #7ca7d8;
+}
+
+.verify-number-chip,
+.verify-channel-card,
+.quick-chip,
+.review-box,
+.precheck-box,
+.timeline-item,
+.chat-session-item {
+  background: rgba(16, 61, 124, 0.68);
+  border-color: rgba(77, 166, 255, 0.28);
+  color: #f8fafc;
+}
+
+.verify-channel-card.selected,
+.chat-session-item.active {
+  background: rgba(0, 149, 255, 0.22);
+  border-color: #0099ff;
+}
+
+.verify-channel-info strong,
+.chat-session-title {
+  color: #ffffff;
+}
+
+.verify-channel-info span,
+.chat-session-meta {
+  color: #b4d2f3;
+}
+
+.chat-toolbar,
+.chat-input-bar,
+.chat-history-head {
+  background: rgba(9, 38, 82, 0.9);
+  border-color: rgba(77, 166, 255, 0.24);
+}
+
+.bubble.assistant {
+  background: rgba(16, 62, 126, 0.78);
+  border-color: rgba(77, 166, 255, 0.28);
+  color: #f8fafc;
+}
+
+.bubble.user {
+  background: linear-gradient(135deg, #0095ff 0%, #006cd6 100%);
+}
+
+.md-content code,
+.data-table code,
+.myslt-pkg-box code {
+  background: rgba(4, 22, 50, 0.72);
+  color: #7dd3fc;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+.data-table th {
+  background: rgba(7, 31, 68, 0.85);
+  color: #93c5fd;
+  border-bottom-color: rgba(77, 166, 255, 0.28);
+}
+
+.data-table td {
+  border-bottom-color: rgba(77, 166, 255, 0.16);
+  color: #e2e8f0;
+}
+
+.data-table tbody tr:hover {
+  background: rgba(0, 149, 255, 0.14);
+}
+
+.alert-banner.success {
+  background: rgba(22, 128, 60, 0.34);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #dcfce7;
+}
+
+.alert-banner.error {
+  background: rgba(153, 27, 27, 0.42);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fee2e2;
+}
+
+.alert-banner.warn {
+  background: rgba(146, 64, 14, 0.38);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fef3c7;
+}
+
+/* ==========================================================================
+   MySLT Reference Account & Usage Shell (.myslt-*)
+   ========================================================================== */
+.myslt-shell {
+  background: rgba(10, 44, 94, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(72, 162, 248, 0.28);
+  border-radius: 18px;
+  padding: 1.25rem;
+  margin-bottom: 1.25rem;
+  box-shadow: 0 18px 44px rgba(2, 12, 28, 0.42);
+}
+
+.myslt-top-strip {
+  display: grid;
+  grid-template-columns: 1.55fr repeat(3, minmax(130px, 1fr));
+  gap: 0.85rem;
+  margin-bottom: 1.15rem;
+}
+
+.myslt-pkg-box {
+  background: rgba(16, 64, 130, 0.72);
+  border: 1px solid rgba(86, 172, 255, 0.3);
+  border-radius: 12px;
+  padding: 0.85rem 1.05rem;
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.myslt-pkg-box strong {
+  color: #ffffff;
+}
+
+.myslt-active-tag {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(36, 180, 87, 0.25);
+  color: #86efac;
+  border: 1px solid rgba(74, 222, 128, 0.42);
+}
+
+.myslt-action-tile {
+  background: linear-gradient(160deg, #1754a5 0%, #114184 100%);
+  border: 1px solid rgba(92, 178, 255, 0.34);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  transition: transform 0.16s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.myslt-action-tile:hover {
+  background: linear-gradient(160deg, #0099ff 0%, #0072db 100%);
+  border-color: #7dd3fc;
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 153, 255, 0.32);
+}
+
+.myslt-main-grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 275px;
+  gap: 1rem;
+  align-items: stretch;
+}
+
+/* Left Vertical Quota Selector Tabs */
+.myslt-quota-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.myslt-qtab {
+  position: relative;
+  width: 100%;
+  text-align: center;
+  padding: 0.8rem 0.75rem;
+  border-radius: 11px;
+  background: rgba(21, 77, 150, 0.72);
+  border: 1px solid rgba(86, 172, 255, 0.28);
+  color: #e2e8f0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease, box-shadow 0.18s ease;
+}
+
+.myslt-qtab:hover {
+  background: rgba(28, 96, 184, 0.88);
+  border-color: rgba(125, 211, 252, 0.55);
+}
+
+.myslt-qtab.active {
+  background: linear-gradient(135deg, #009eff 0%, #0077e6 100%);
+  border-color: #7dd3fc;
+  color: #ffffff;
+  box-shadow: 0 8px 22px rgba(0, 158, 255, 0.38);
+}
+
+.myslt-qtab.active::after {
+  content: '';
+  position: absolute;
+  right: -7px;
+  top: 50%;
+  transform: translateY(-50%);
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 7px solid #007ce8;
+}
+
+.myslt-qtab-title {
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.myslt-qtab-sub {
+  font-size: 0.73rem;
+  color: rgba(226, 240, 255, 0.88);
+}
+
+/* Center 360° Usage Donut Stage */
+.myslt-ring-stage {
+  background: rgba(13, 53, 112, 0.78);
+  border: 1px solid rgba(80, 168, 252, 0.26);
+  border-radius: 14px;
+  padding: 1.5rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.myslt-speed-banner {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  margin-bottom: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.myslt-speed-pill {
+  display: inline-block;
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.myslt-speed-pill.throttled {
+  background: linear-gradient(135deg, #0088ff 0%, #005fcc 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 136, 255, 0.4);
+}
+
+.myslt-speed-pill.normal {
+  background: linear-gradient(135deg, #24b457 0%, #169442 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(36, 180, 87, 0.38);
+}
+
+.myslt-stage-subtitle {
+  font-size: 0.9rem;
+  color: #bcd7f5;
+  margin-bottom: 1.05rem;
+}
+
+.myslt-donut-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 1.05rem;
+}
+
+.myslt-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.myslt-donut-pct {
+  font-family: var(--font-display);
+  font-size: 2.15rem;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.myslt-donut-lbl {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #e2e8f0;
+}
+
+.myslt-used-headline {
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: 0.01em;
+}
+
+.myslt-rem-sub {
+  margin-top: 4px;
+  font-size: 0.82rem;
+  color: #8cc2f4;
+}
+
+.myslt-rem-sub strong {
+  color: #ffffff;
+}
+
+/* Right Column: Signature MySLT Green Billing Card + Quick Tiles */
+.myslt-side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.myslt-bill-card {
+  background: linear-gradient(145deg, #27bc5c 0%, #199b47 100%);
+  border: 1px solid rgba(134, 239, 172, 0.45);
+  border-radius: 14px;
+  padding: 1.05rem 1.1rem;
+  color: #ffffff;
+  box-shadow: 0 12px 28px rgba(16, 128, 58, 0.34);
+}
+
+.myslt-bill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.myslt-bill-label {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.myslt-bill-pill {
+  background: #ffffff;
+  color: #0b2545;
+  font-family: var(--font-mono);
+  font-size: 0.94rem;
+  font-weight: 800;
+  padding: 5px 12px;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.myslt-bill-meta {
+  margin-top: 0.55rem;
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.myslt-bill-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.myslt-bill-btn {
+  background: rgba(12, 110, 48, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 7px 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.14s ease;
+}
+
+.myslt-bill-btn:hover {
+  background: rgba(7, 82, 34, 0.92);
+  transform: translateY(-1px);
+}
+
+.myslt-quick-tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+  flex: 1;
+}
+
+.myslt-qtile {
+  background: linear-gradient(160deg, #1754a5 0%, #114184 100%);
+  border: 1px solid rgba(86, 172, 255, 0.32);
+  border-radius: 12px;
+  padding: 0.9rem 0.65rem;
+  color: #dcebff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: background 0.18s ease, transform 0.16s ease, border-color 0.18s ease;
+}
+
+.myslt-qtile:hover {
+  background: linear-gradient(160deg, #0099ff 0%, #0072db 100%);
+  border-color: #7dd3fc;
+  color: #ffffff;
+  transform: translateY(-2px);
+}
+
+@media (max-width: 960px) {
+  .myslt-top-strip {
+    grid-template-columns: 1fr 1fr;
+  }
+  .myslt-pkg-box {
+    grid-column: 1 / -1;
+  }
+  .myslt-main-grid {
+    grid-template-columns: 1fr;
+  }
+  .myslt-qtab.active::after {
+    display: none;
   }
 }
