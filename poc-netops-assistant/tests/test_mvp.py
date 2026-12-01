@@ -1848,6 +1848,24 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
     assert buckets[0]["is_primary"] is True
     assert buckets[0]["limit"] == 115.0
 
+    # 7. Summary-only show_gb_balance (vas_data_summary=50 GB) unmerges via show_lte_purchased_packages (30 GB + 20 GB)
+    summary_only_gb = {
+        "my_package_summary": {"limit": "115.0", "used": "115.0", "volume_unit": "GB"},
+        "vas_data_summary": {"limit": "50.0", "used": "2.2", "volume_unit": "GB"},
+    }
+    lte_packs_payload = {
+        "freeUnits": [
+            {"packageName": "Work & Learn 30GB", "packageCategory": "VAS", "totalInitialAmount": 30720, "totalUnusedAmount": 29000, "measureUnit": "MB", "expireTime": "20261220235959"},
+            {"packageName": "YouTube 20GB", "packageCategory": "VAS", "totalInitialAmount": 20480, "totalUnusedAmount": 19947, "measureUnit": "MB", "expireTime": "20261225235959"},
+        ]
+    }
+    base_b = gw._parse_data_buckets(summary_only_gb)
+    indiv = gw._parse_individual_packs(lte_packs_payload)
+    merged = gw._merge_individual_packs(base_b, indiv)
+    vas_items = [b for b in merged if b["category"] == "Data Add-On"]
+    assert len(vas_items) == 2
+    assert sorted(b["limit"] for b in vas_items) == [20.0, 30.0]
+
 
 
 

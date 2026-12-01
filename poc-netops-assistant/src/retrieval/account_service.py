@@ -168,6 +168,7 @@ class SLTCustomerAccountGateway:
         self._live_authenticated: dict[str, dict] = {}
         self._profile_cache: dict[str, tuple[float, dict]] = {}
         self._tool_cache: dict[str, tuple[float, dict]] = {}
+        self._raw_usage_debug: dict[str, dict] = {}
         self._rr_pointer: int = 0
         self._mock_tickets = [
             {
@@ -793,15 +794,21 @@ class SLTCustomerAccountGateway:
         raw_buckets: list[dict] = []
         seen_keys: set[tuple] = set()
 
-        def _label_from_key(raw_key: str) -> str:
+        def _label_from_key(raw_key: str, from_list: bool = False) -> str:
             k = raw_key.lower()
-            if any(w in k for w in ("extra", "topup", "top_up")):
+            if any(w in k for w in ("extra", "topup", "top up", "top_up")):
                 return "Extra GB"
-            if any(w in k for w in ("bonus", "loyalty")):
+            if any(w in k for w in ("bonus", "loyalty", "gift")):
                 return "Bonus Data"
             if any(w in k for w in ("free", "happy", "midnight", "promo")):
                 return "Free Data"
-            if any(w in k for w in ("vas", "addon", "add_on", "bundle", "youtube", "zoom", "gaming", "messenger", "lms", "netflix", "meet", "work", "study")):
+            if any(w in k for w in (
+                "vas", "addon", "add-on", "add on", "add_on", "bundle", "youtube", "zoom", "gaming",
+                "messenger", "lms", "netflix", "meet", "work", "study", "learn", "social", "tiktok",
+                "whatsapp", "instagram", "facebook", "entertainment", "stream", "video", "7xfun",
+            )):
+                return "Data Add-On"
+            if from_list and not any(w in k for w in ("my_package", "main_package", "standard", "base_package", "anytime_main")):
                 return "Data Add-On"
             return "Main Package"
 
@@ -815,39 +822,31 @@ class SLTCustomerAccountGateway:
             return False
 
         def _extract_one(d: dict, parent_key: str, from_list: bool = False) -> dict | None:
-            has_metric = any(
-                k in d
-                for k in (
-                    "limit", "used", "remaining", "remaining_gb", "total_gb", "used_gb",
-                    "volume", "package_limit", "available", "percentage",
-                )
+            metric_keys = (
+                "limit", "used", "remaining", "remaining_gb", "total_gb", "used_gb",
+                "volume", "package_limit", "available", "available_gb", "percentage",
+                "allocated", "consumed", "balance", "quota", "data_limit", "data_used",
+                "data_remaining", "totalInitialAmount", "initialAmount", "unusedAmount",
+                "totalUnusedAmount", "usedAmount", "claim", "unclaimed",
             )
-            if not has_metric:
+            if not any(k in d for k in metric_keys):
                 return None
 
-            limit_v = cls._safe_float(
-                d.get("limit") if d.get("limit") is not None else (
-                    d.get("total_gb") if d.get("total_gb") is not None else (
-                        d.get("totalGB") if d.get("totalGB") is not None else d.get("volume")
-                    )
-                ),
-                0.0,
-            )
-            used_v = cls._safe_float(
-                d.get("used") if d.get("used") is not None else (
-                    d.get("used_gb") if d.get("used_gb") is not None else d.get("usedGB")
-                ),
-                0.0,
-            )
-            rem_raw = (
-                d.get("remaining") if d.get("remaining") is not None else (
-                    d.get("remaining_gb") if d.get("remaining_gb") is not None else (
-                        d.get("remainingGB") if d.get("remainingGB") is not None else d.get("available")
-                    )
-                )
-            )
-            if rem_raw is not None and str(rem_raw).strip() != "":
-                rem_v = cls._safe_float(rem_raw, 0.0)
+            def _pick_num(*keys):
+                for k in keys:
+                    if k in d and d[k] not in (None, ""):
+                        return d[k]
+                return None
+
+            unit_raw = str(d.get("volume_unit") or d.get("unit") or d.get("measureUnit") or d.get("measureUnitName") or "GB").strip()
+            lim_raw = _pick_num("limit", "total_gb", "totalGB", "volume", "package_limit", "allocated", "quota", "data_limit", "totalInitialAmount", "initialAmount")
+            used_raw = _pick_num("used", "used_gb", "usedGB", "consumed", "data_used", "usedAmount", "totalUsedAmount", "claim")
+            rem_raw = _pick_num("remaining", "remaining_gb", "remainingGB", "available", "available_gb", "balance", "data_remaining", "totalUnusedAmount", "unusedAmount", "unclaimed")
+
+            limit_v = cls._to_gb(lim_raw, unit_raw) if lim_raw is not None else 0.0
+            used_v = cls._to_gb(used_raw, unit_raw) if used_raw is not None else 0.0
+            if rem_raw is not None:
+                rem_v = cls._to_gb(rem_raw, unit_raw)
             elif limit_v > 0:
                 rem_v = round(max(0.0, limit_v - used_v), 2)
             else:
@@ -859,7 +858,7 @@ class SLTCustomerAccountGateway:
             if limit_v == 0.0 and used_v == 0.0 and rem_v == 0.0:
                 return None
 
-            unit = str(d.get("volume_unit") or d.get("unit") or "GB").strip()
+            unit = "GB"
             name = str(
                 d.get("name")
                 or d.get("package_name")
@@ -872,7 +871,7 @@ class SLTCustomerAccountGateway:
                 or parent_key.replace("_", " ").title()
                 or "Data Quota"
             ).strip()
-            category = _label_from_key(f"{parent_key} {name}")
+            category = _label_from_key(f"{parent_key} {name}", from_list=from_list)
             expiry = str(d.get("expiry_date") or d.get("expiryDate") or d.get("expire_date") or d.get("validity") or "").strip()
             pct = (
                 cls._safe_float(d.get("percentage"), -1.0)
@@ -907,7 +906,8 @@ class SLTCustomerAccountGateway:
                 child_added = 0
                 for k, v in node.items():
                     if isinstance(v, (dict, list)):
-                        child_added += _walk(v, k, from_list=isinstance(v, list))
+                        next_key = f"{parent_key} {k}" if parent_key and parent_key != "main_package" else k
+                        child_added += _walk(v, next_key, from_list=from_list or isinstance(v, list))
                 added_here += child_added
                 # Only extract this dict itself if it did NOT already yield individual child buckets
                 if child_added == 0:
@@ -955,10 +955,19 @@ class SLTCustomerAccountGateway:
         final_buckets.sort(key=lambda x: (cat_order.get(x["category"], 9), -x["limit"]))
 
         cleaned: list[dict] = []
+        friendly = {
+            "Data Add-On": "VAS Data Add-Ons",
+            "Extra GB": "Extra GB Data",
+            "Bonus Data": "Bonus Data",
+            "Free Data": "Free Data",
+        }
         for idx, b in enumerate(final_buckets):
+            nice_name = b["name"]
+            if re.search(r"summary$", nice_name.strip(), re.IGNORECASE) or nice_name.lower().startswith(("vas data", "extra gb data", "free data", "bonus data")):
+                nice_name = friendly.get(b["category"], re.sub(r"\s*summary$", "", nice_name, flags=re.IGNORECASE).strip())
             cleaned.append({
                 "category": b["category"],
-                "name": b["name"],
+                "name": nice_name,
                 "used": b["used"],
                 "remaining": b["remaining"],
                 "limit": b["limit"],
@@ -966,8 +975,174 @@ class SLTCustomerAccountGateway:
                 "percentage": b["percentage"],
                 "expiry_date": b["expiry_date"],
                 "is_primary": idx == 0,
+                "is_summary": bool(b["_is_summary"]) or "summary" in b["name"].lower(),
             })
         return cleaned
+
+    @classmethod
+    def _addon_category(cls, text: str) -> str:
+        k = str(text or "").lower()
+        if any(w in k for w in ("extra", "topup", "top up", "top_up")):
+            return "Extra GB"
+        if any(w in k for w in ("bonus", "loyalty", "gift")):
+            return "Bonus Data"
+        if any(w in k for w in ("free", "happy", "midnight", "night", "promo")):
+            return "Free Data"
+        if any(w in k for w in ("vas", "addon", "add-on", "add on", "add_on", "bundle", "youtube", "zoom", "gaming",
+                                "messenger", "lms", "netflix", "meet", "work", "study", "learn", "social", "video")):
+            return "Data Add-On"
+        return "Main Package"
+
+    @classmethod
+    def _to_gb(cls, value, unit: str) -> float:
+        v = cls._safe_float(value, 0.0)
+        u = str(unit or "").strip().lower()
+        if u in ("gb", "g", "gbyte", "gigabyte"):
+            return round(v, 2)
+        if u in ("mb", "m", "mbyte", "megabyte", "1106"):
+            return round(v / 1024.0, 2)
+        if u in ("kb", "k", "kbyte", "1107"):
+            return round(v / (1024.0 ** 2), 2)
+        if u in ("b", "byte", "bytes", "1108"):
+            return round(v / (1024.0 ** 3), 2)
+        # Unit unknown: infer from magnitude
+        if v > 10_000_000:
+            return round(v / (1024.0 ** 3), 2)
+        if v > 5_000:
+            return round(v / 1024.0, 2)
+        return round(v, 2)
+
+    @classmethod
+    def _parse_individual_packs(cls, payload) -> list[dict]:
+        """
+        Extracts individually purchased add-on / extra GB / bonus packs (e.g. 30 GB + 20 GB separately)
+        from `show_lte_purchased_packages` style payloads (free units with packageName, category, amounts, expiry).
+        """
+        packs: list[dict] = []
+        seen: set[tuple] = set()
+        name_keys = ("packageName", "package_name", "offeringName", "OFFERING_NAME", "offerName", "freeUnitTypeName",
+                     "freeUnitName", "bundleName", "addonName", "name")
+        total_keys = ("totalInitialAmount", "initialAmount", "totalAmount", "total_amount", "limit", "volume",
+                      "total_gb", "totalGB", "DATA_VOLUME_GB", "quota")
+        unused_keys = ("totalUnusedAmount", "unusedAmount", "remainingAmount", "remaining", "remaining_gb",
+                       "balance", "available", "currentAmount")
+        used_keys = ("usedAmount", "totalUsedAmount", "used", "used_gb", "consumedAmount")
+        expiry_keys = ("expireTime", "expiryTime", "expiry_date", "expiryDate", "expire_date", "validTo",
+                       "endTime", "statusExpireTime", "effectiveTo")
+
+        def _first(d: dict, keys):
+            for k in keys:
+                if k in d and d[k] not in (None, ""):
+                    return d[k]
+            return None
+
+        def _walk(node, ctx: str = ""):
+            if isinstance(node, list):
+                for it in node:
+                    _walk(it, ctx)
+                return
+            if not isinstance(node, dict):
+                return
+            name = _first(node, name_keys)
+            cat_hint = str(node.get("packageCategory") or node.get("category") or node.get("freeUnitType") or "")
+            if isinstance(name, str) and name.strip():
+                unit = str(node.get("measureUnit") or node.get("measureUnitName") or node.get("unit")
+                           or node.get("volume_unit") or "")
+                total_raw = _first(node, total_keys)
+                unused_raw = _first(node, unused_keys)
+                used_raw = _first(node, used_keys)
+                limit_gb = cls._to_gb(total_raw, unit) if total_raw is not None else 0.0
+                rem_gb = cls._to_gb(unused_raw, unit) if unused_raw is not None else None
+                used_gb = cls._to_gb(used_raw, unit) if used_raw is not None else None
+                if limit_gb == 0.0:
+                    m = re.search(r"(\d+(?:\.\d+)?)\s*GB", name, re.IGNORECASE)
+                    if m:
+                        limit_gb = float(m.group(1))
+                if rem_gb is None and used_gb is not None and limit_gb > 0:
+                    rem_gb = round(max(0.0, limit_gb - used_gb), 2)
+                if used_gb is None and rem_gb is not None and limit_gb > 0:
+                    used_gb = round(max(0.0, limit_gb - rem_gb), 2)
+                category = cls._addon_category(f"{cat_hint} {name} {ctx}")
+                if limit_gb > 0 and category != "Main Package":
+                    expiry = str(_first(node, expiry_keys) or "").strip()
+                    if re.fullmatch(r"\d{14}", expiry):
+                        expiry = f"{expiry[0:4]}-{expiry[4:6]}-{expiry[6:8]}"
+                    sig = (name.strip().lower(), round(limit_gb, 2), expiry)
+                    if sig not in seen:
+                        seen.add(sig)
+                        rem_val = round(rem_gb, 2) if rem_gb is not None else None
+                        packs.append({
+                            "category": category,
+                            "name": name.strip(),
+                            "limit": round(limit_gb, 2),
+                            "remaining": rem_val,
+                            "used": round(used_gb, 2) if used_gb is not None else None,
+                            "unit": "GB",
+                            "expiry_date": expiry,
+                        })
+            for k, v in node.items():
+                if isinstance(v, (dict, list)):
+                    _walk(v, f"{ctx} {k}")
+
+        _walk(payload)
+        return packs
+
+    @classmethod
+    def _merge_individual_packs(cls, buckets: list[dict], packs: list[dict]) -> list[dict]:
+        """
+        Replaces merged per-category summary buckets (e.g. 'VAS Data Add-Ons 50 GB') with the individual
+        purchased packs (30 GB + 20 GB). If a pack has no usage figures, usage is apportioned from the summary.
+        """
+        if not packs:
+            return buckets
+        result = [dict(b) for b in buckets]
+        packs_by_cat: dict[str, list[dict]] = {}
+        for p in packs:
+            packs_by_cat.setdefault(p["category"], []).append(p)
+
+        for cat, cat_packs in packs_by_cat.items():
+            summary_idx = next(
+                (i for i, b in enumerate(result) if b["category"] == cat and not b.get("is_primary")), None
+            )
+            if summary_idx is None:
+                # Category label mismatch: match a non-primary summary whose limit equals the packs' total
+                pack_total = round(sum(p["limit"] for p in cat_packs), 2)
+                summary_idx = next(
+                    (i for i, b in enumerate(result)
+                     if not b.get("is_primary") and abs(b["limit"] - pack_total) <= 0.6),
+                    None,
+                )
+            summary = result[summary_idx] if summary_idx is not None else None
+            summary_limit = summary["limit"] if summary else 0.0
+            summary_rem = summary["remaining"] if summary else 0.0
+            pack_total = sum(p["limit"] for p in cat_packs) or 1.0
+
+            new_items = []
+            for p in cat_packs:
+                rem = p["remaining"]
+                if rem is None:
+                    # Apportion remaining proportionally from the category summary
+                    rem = round(summary_rem * (p["limit"] / pack_total), 2) if summary else p["limit"]
+                rem = max(0.0, min(rem, p["limit"]))
+                used = p["used"] if p["used"] is not None else round(max(0.0, p["limit"] - rem), 2)
+                new_items.append({
+                    "category": summary["category"] if summary else cat,
+                    "name": p["name"],
+                    "used": round(used, 2),
+                    "remaining": round(rem, 2),
+                    "limit": p["limit"],
+                    "unit": "GB",
+                    "percentage": round((rem / p["limit"]) * 100, 1) if p["limit"] > 0 else 0.0,
+                    "expiry_date": p["expiry_date"] or (summary or {}).get("expiry_date", ""),
+                    "is_primary": False,
+                    "is_summary": False,
+                })
+
+            if summary_idx is not None and (len(new_items) >= 2 or abs(summary_limit - pack_total) <= 0.6):
+                result = result[:summary_idx] + new_items + result[summary_idx + 1:]
+            elif summary_idx is None:
+                result.extend(new_items)
+        return result
 
     @classmethod
     def _parse_active_services(cls, svc_payload) -> list[dict]:
@@ -1109,6 +1284,12 @@ class SLTCustomerAccountGateway:
             or self._extract_mcp_str(auth_data or {}, "customer_name", "subscriber_name", "subscriber_id")
             or f"SLT Subscriber ({digits})"
         )
+        # Format numeric subscriber IDs (e.g. 94913128808) into a friendly display label
+        if re.fullmatch(r"\d{9,12}", cust_name):
+            local_num = ("0" + cust_name[2:]) if (cust_name.startswith("94") and len(cust_name) == 11) else cust_name
+            if len(local_num) == 10:
+                cust_name = f"{local_num[:3]} {local_num[3:6]} {local_num[6:]}"
+        pkg_name = pkg_name.replace("_", " ").strip()
 
         # Fetch available Extra GB & VAS Data Add-On bundles for this customer's real package
         extra_gb_raw, vas_raw = {}, {}
@@ -1136,6 +1317,36 @@ class SLTCustomerAccountGateway:
 
         # Parse ALL data buckets (Main Package, Bonus, Free Data, Extra GB, VAS Add-ons)
         data_buckets = self._parse_data_buckets(gb)
+
+        # SLT's show_gb_balance often returns only per-category SUMMARIES (e.g. vas_data_summary = 50 GB).
+        # Pull the individually purchased packs (e.g. 30 GB + 20 GB) trying both 11-digit (94...) and 10-digit (0...) formats.
+        lte_candidates = []
+        sub_id_str = self._extract_mcp_str(auth_data or {}, "subscriber_id", "subscriberId") or self._extract_mcp_str(svc, "subscriberId", "subscriber_id")
+        if sub_id_str and re.fullmatch(r"\d{10,12}", sub_id_str):
+            lte_candidates.append(sub_id_str)
+        if digits.startswith("0") and len(digits) == 10:
+            lte_candidates.append("94" + digits[1:])
+        lte_candidates.append(digits)
+
+        lte_pkgs_raw = {}
+        for cand_no in dict.fromkeys(lte_candidates):
+            lte_res = self.remote_mcp.call_tool("show_lte_purchased_packages", {"telephone_no": cand_no}, timeout=10.0)
+            if lte_res.get("ok") and lte_res.get("data"):
+                cand_data = lte_res.get("data")
+                if not (isinstance(cand_data, dict) and (cand_data.get("error") or cand_data.get("isSuccess") is False)):
+                    lte_pkgs_raw = cand_data
+                    if self._parse_individual_packs(lte_pkgs_raw):
+                        break
+
+        individual_packs = self._parse_individual_packs([lte_pkgs_raw, svc])
+        data_buckets = self._merge_individual_packs(data_buckets, individual_packs)
+        with self._lock:
+            self._raw_usage_debug[digits] = {
+                "show_gb_balance": gb,
+                "show_lte_purchased_packages": lte_pkgs_raw,
+                "captured_at": int(now),
+            }
+
         active_services = self._parse_active_services(svc)
         bill_cycles = self._parse_bill_cycles(bill_hist)
         available_extra_gb = self._parse_offer_list(extra_gb_raw, "Extra GB")

@@ -512,6 +512,25 @@ def get_account(
     )
 
 
+@app.get("/api/account/{account_id}/usage-raw")
+def get_account_usage_raw(
+    account_id: str,
+    authorization: str | None = Header(default=None),
+):
+    """Owner-only diagnostic: raw usage payloads for the verified customer (not rendered in the UI)."""
+    ident = _resolve_identity(authorization, "")
+    if not (ident["authenticated"] and ident["role"] == "Existing Customer" and ident["subject"]):
+        raise HTTPException(status_code=401, detail="Verified customer session required.")
+    gw = agent.mcp_server.account_gateway
+    if gw._normalize_connection_number(account_id) != gw._normalize_connection_number(ident["subject"]):
+        raise HTTPException(status_code=403, detail="Access denied: you may only view your own account.")
+    digits = gw._normalize_connection_number(account_id)
+    raw = gw._raw_usage_debug.get(digits)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Open the Account dashboard first, then retry.")
+    return raw
+
+
 @app.post("/api/tickets")
 def create_ticket(
     req: FaultTicketRequest,

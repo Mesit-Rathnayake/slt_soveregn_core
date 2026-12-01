@@ -21,51 +21,86 @@ import {
 import MarkdownText from './MarkdownText.jsx';
 
 function getArcColor(pct) {
-  if (pct <= 15) return { stroke: '#ef4444', soft: 'rgba(239, 68, 68, 0.14)', label: 'Low' };
-  if (pct <= 40) return { stroke: '#f59e0b', soft: 'rgba(245, 158, 11, 0.14)', label: 'Moderate' };
-  return { stroke: '#50b848', soft: 'rgba(80, 184, 72, 0.14)', label: 'Healthy' };
+  if (pct <= 15) return { stroke: '#ef4444', soft: 'rgba(239, 68, 68, 0.16)', label: 'Low' };
+  if (pct <= 40) return { stroke: '#f59e0b', soft: 'rgba(245, 158, 11, 0.16)', label: 'Moderate' };
+  return { stroke: '#50b848', soft: 'rgba(80, 184, 72, 0.16)', label: 'Healthy' };
 }
 
-function ArcGauge({ pct = 0, size = 196, strokeWidth = 14, valueLabel = '', subLabel = '', compact = false }) {
+const CATEGORY_THEME = {
+  'Main Package': { from: '#50b848', to: '#22d3ee', tint: 'rgba(80, 184, 72, 0.10)', ink: '#2f8f2a', tag: 'Main' },
+  'Data Add-On': { from: '#7c3aed', to: '#c084fc', tint: 'rgba(124, 58, 237, 0.09)', ink: '#6d28d9', tag: 'Add-On' },
+  'Extra GB': { from: '#0056a4', to: '#06b6d4', tint: 'rgba(0, 86, 164, 0.09)', ink: '#0056a4', tag: 'Extra' },
+  'Bonus Data': { from: '#f59e0b', to: '#f97316', tint: 'rgba(245, 158, 11, 0.11)', ink: '#c2410c', tag: 'Bonus' },
+  'Free Data': { from: '#10b981', to: '#14b8a6', tint: 'rgba(16, 185, 129, 0.10)', ink: '#047857', tag: 'Free' },
+};
+
+function themeFor(category) {
+  return CATEGORY_THEME[category] || CATEGORY_THEME['Extra GB'];
+}
+
+let gaugeIdSeq = 0;
+
+function ArcGauge({
+  pct = 0,
+  size = 196,
+  strokeWidth = 14,
+  valueLabel = '',
+  subLabel = '',
+  compact = false,
+  from = '#50b848',
+  to = '#22d3ee',
+  dark = false,
+}) {
+  const [gid] = useState(() => `arcg-${++gaugeIdSeq}`);
   const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
   const r = (size - strokeWidth) / 2;
   const cx = size / 2;
   const cy = size / 2;
   const circumference = 2 * Math.PI * r;
-  const arcFraction = 240 / 360; // 240-degree open arc gauge
-  const arcLength = circumference * arcFraction;
+  const arcLength = circumference * (240 / 360); // 240-degree open arc
   const dashOffset = arcLength * (1 - safePct / 100);
-  const { stroke } = getArcColor(safePct);
+  const empty = safePct <= 0.5;
+  const startColor = empty ? '#ef4444' : from;
+  const endColor = empty ? '#f87171' : to;
 
   return (
-    <div className="arc-gauge-wrap" style={{ width: size, height: compact ? size * 0.88 : size * 0.86 }}>
+    <div className="arc-gauge-wrap" style={{ width: size, height: size * 0.86 }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="arc-gauge-svg">
+        <defs>
+          <linearGradient id={gid} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor={startColor} />
+            <stop offset="100%" stopColor={endColor} />
+          </linearGradient>
+        </defs>
         <g transform={`rotate(150 ${cx} ${cy})`}>
           <circle
             cx={cx}
             cy={cy}
             r={r}
             fill="none"
-            stroke="rgba(14, 42, 71, 0.09)"
+            stroke={empty ? 'rgba(239, 68, 68, 0.22)' : dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(14, 42, 71, 0.08)'}
             strokeWidth={strokeWidth}
             strokeDasharray={`${arcLength} ${circumference}`}
             strokeLinecap="round"
           />
-          <circle
-            cx={cx}
-            cy={cy}
-            r={r}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-            strokeDasharray={`${arcLength} ${circumference}`}
-            strokeDashoffset={dashOffset}
-            strokeLinecap="round"
-            style={{ transition: 'stroke-dashoffset 0.75s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease' }}
-          />
+          {!empty && (
+            <circle
+              cx={cx}
+              cy={cy}
+              r={r}
+              fill="none"
+              stroke={`url(#${gid})`}
+              strokeWidth={strokeWidth}
+              strokeDasharray={`${arcLength} ${circumference}`}
+              strokeDashoffset={dashOffset}
+              strokeLinecap="round"
+              className={dark ? 'arc-glow' : ''}
+              style={{ transition: 'stroke-dashoffset 0.9s cubic-bezier(0.22, 1, 0.36, 1)' }}
+            />
+          )}
         </g>
       </svg>
-      <div className={`arc-gauge-center ${compact ? 'compact' : ''}`}>
+      <div className={`arc-gauge-center ${compact ? 'compact' : ''} ${dark ? 'dark' : ''}`}>
         <div className="arc-gauge-value">{valueLabel}</div>
         {subLabel && <div className="arc-gauge-sub">{subLabel}</div>}
       </div>
@@ -324,10 +359,20 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
       ? Math.min(100, Math.max(0, Math.round((Number(primaryBucket.remaining) / Number(primaryBucket.limit)) * 100)))
       : 0;
   const primaryTone = getArcColor(dataPct);
+  const poolSegments = [primaryBucket, ...secondaryBuckets]
+    .filter((b) => Number(b.remaining) > 0)
+    .map((b) => {
+      const t = themeFor(b === primaryBucket ? 'Main Package' : b.category);
+      return { name: b === primaryBucket ? 'Main' : b.name, remaining: Number(b.remaining), from: t.from, to: t.to };
+    });
+  const totalAvailable = poolSegments.reduce((s, x) => s + x.remaining, 0);
+  const totalPool = [primaryBucket, ...secondaryBuckets].length > 1 ? totalAvailable : 0;
   const planTitle =
     typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
-      ? profile.subscribed_package.split('(')[0].trim()
+      ? profile.subscribed_package.split('(')[0].replace(/_/g, ' ').trim()
       : 'SLTMobitel Active Plan';
+  const rawBalance = Number(profile?.current_balance_rs || 0);
+  const isCreditBalance = rawBalance < 0;
   const activeServices = Array.isArray(profile?.active_services) ? profile.active_services : [];
   const billCycles = Array.isArray(profile?.billing_summary?.cycles) ? profile.billing_summary.cycles : [];
   const extraGbOffers = Array.isArray(profile?.available_extra_gb) ? profile.available_extra_gb : [];
@@ -371,15 +416,17 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
       {/* TIER 1: Hero Primary Quota Glass Card + Account & Billing Summary */}
       {subTab === 'overview' && profile && (
         <section className="quota-hero-glass">
+          <span className="hero-orb hero-orb-a" aria-hidden="true" />
+          <span className="hero-orb hero-orb-b" aria-hidden="true" />
           <div className="quota-hero-left">
             <div className="quota-hero-eyebrow">
               <span className="live-pulse-dot" />
               <span>Primary Data Quota · {profile.service_segment || serviceSegment}</span>
               <span
                 className="quota-health-pill"
-                style={{ background: primaryTone.soft, color: primaryTone.stroke }}
+                style={{ background: primaryTone.soft, color: primaryTone.stroke, borderColor: primaryTone.stroke }}
               >
-                {dataPct}% Left · {primaryTone.label}
+                {dataPct}% left · {primaryTone.label}
               </span>
             </div>
 
@@ -387,9 +434,12 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
               <ArcGauge
                 pct={dataPct}
                 size={212}
-                strokeWidth={15}
+                strokeWidth={16}
                 valueLabel={`${primaryBucket.remaining} ${primaryBucket.unit}`}
                 subLabel={`of ${primaryBucket.limit} ${primaryBucket.unit}`}
+                from="#50b848"
+                to="#22d3ee"
+                dark
               />
 
               <div className="quota-hero-breakdown">
@@ -401,7 +451,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                 <div className="quota-metric-strip">
                   <div className="quota-metric-cell">
                     <span>Remaining</span>
-                    <strong style={{ color: primaryTone.stroke }}>
+                    <strong style={{ color: dataPct <= 15 ? '#fca5a5' : '#86efac' }}>
                       {primaryBucket.remaining} {primaryBucket.unit}
                     </strong>
                   </div>
@@ -418,6 +468,35 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                     </strong>
                   </div>
                 </div>
+
+                {totalPool > 0 && (
+                  <div className="pool-bar-block">
+                    <div className="pool-bar-head">
+                      <span>Total data available</span>
+                      <strong>{totalAvailable.toFixed(1)} GB</strong>
+                    </div>
+                    <div className="pool-bar">
+                      {poolSegments.map((s, i) => (
+                        <span
+                          key={`${s.name}-${i}`}
+                          className="pool-seg"
+                          title={`${s.name}: ${s.remaining} GB left`}
+                          style={{
+                            width: `${(s.remaining / totalAvailable) * 100}%`,
+                            background: `linear-gradient(90deg, ${s.from}, ${s.to})`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <div className="pool-legend">
+                      {poolSegments.map((s, i) => (
+                        <span key={`lg-${s.name}-${i}`}>
+                          <i style={{ background: s.from }} /> {s.name} · {s.remaining} GB
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -428,7 +507,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
               <div className="hero-side-id">{profile.account_id}</div>
               <div className="hero-side-sub">
                 {profile.customer_name} ·{' '}
-                <strong style={{ color: '#50b848' }}>{profile.connection_status}</strong>
+                <strong style={{ color: '#86efac' }}>{profile.connection_status}</strong>
               </div>
             </div>
 
@@ -436,10 +515,15 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
 
             <div className="hero-side-block">
               <span className="hero-side-label">Current Bill &amp; Balance</span>
-              <div className="hero-side-bill">
-                Rs. {Number(profile.current_balance_rs || 0).toLocaleString()}
+              <div className="hero-side-bill" style={isCreditBalance ? { color: '#86efac' } : undefined}>
+                {isCreditBalance
+                  ? `Rs. ${Math.abs(rawBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Credit`
+                  : `Rs. ${rawBalance.toLocaleString()}`}
               </div>
               <div className="hero-side-sub">
+                {isCreditBalance && (
+                  <span className="hero-credit-badge">PAID IN ADVANCE</span>
+                )}
                 Billed: <strong>{profile.bill_due_date}</strong>
                 {Number(profile.last_payment_rs) > 0
                   ? ` · Last Paid: Rs. ${Number(profile.last_payment_rs).toLocaleString()}`
@@ -466,6 +550,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
             {secondaryBuckets.map((b, idx) => {
               const pct = b.limit > 0 ? Math.min(100, Math.max(0, Math.round((b.remaining / b.limit) * 100))) : 0;
               const tone = getArcColor(pct);
+              const theme = themeFor(b.category);
               const isPinned = pinnedBucketIdx === idx;
               return (
                 <div
@@ -473,6 +558,12 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                   role="button"
                   tabIndex={0}
                   className={`quota-peek-card ${isPinned ? 'expanded' : ''}`}
+                  style={{
+                    '--cat-from': theme.from,
+                    '--cat-to': theme.to,
+                    '--cat-tint': theme.tint,
+                    '--cat-ink': theme.ink,
+                  }}
                   onClick={() => setPinnedBucketIdx(isPinned ? null : idx)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -484,16 +575,18 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                   <div className="quota-peek-summary">
                     <ArcGauge
                       pct={pct}
-                      size={66}
-                      strokeWidth={6}
+                      size={68}
+                      strokeWidth={7}
                       valueLabel={`${pct}%`}
                       compact
+                      from={theme.from}
+                      to={theme.to}
                     />
                     <div className="quota-peek-head">
-                      <span className="quota-peek-cat">{b.category}</span>
-                      <div className="quota-peek-name">{b.name}</div>
+                      <span className="quota-peek-cat">{theme.tag}</span>
+                      <div className="quota-peek-name" title={b.name}>{b.name}</div>
                       <div className="quota-peek-short">
-                        <strong style={{ color: tone.stroke }}>{b.remaining} {b.unit}</strong>
+                        <strong style={{ color: pct <= 0 ? '#ef4444' : theme.ink }}>{b.remaining} {b.unit}</strong>
                         <span> / {b.limit} {b.unit}</span>
                       </div>
                     </div>
@@ -507,7 +600,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                       </div>
                       <div>
                         <span>Remaining</span>
-                        <strong style={{ color: tone.stroke }}>{b.remaining} {b.unit}</strong>
+                        <strong style={{ color: pct <= 0 ? '#ef4444' : theme.ink }}>{b.remaining} {b.unit}</strong>
                       </div>
                       <div>
                         <span>Total</span>
@@ -517,14 +610,12 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                     <div className="progress-track" style={{ margin: '0.5rem 0 0.35rem' }}>
                       <div
                         className="progress-fill"
-                        style={{ width: `${pct}%`, background: tone.stroke }}
+                        style={{ width: `${pct}%`, background: `linear-gradient(90deg, ${theme.from}, ${theme.to})` }}
                       />
                     </div>
-                    {b.expiry_date && (
-                      <div className="quota-peek-expiry">
-                        Valid until: <strong>{b.expiry_date}</strong>
-                      </div>
-                    )}
+                    <div className="quota-peek-expiry">
+                      {b.expiry_date ? <>Valid until <strong>{b.expiry_date}</strong></> : <>Status: <strong>{tone.label}</strong></>}
+                    </div>
                   </div>
                 </div>
               );

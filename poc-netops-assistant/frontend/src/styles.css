@@ -1921,18 +1921,22 @@ textarea:focus-visible {
   position: relative;
   overflow: hidden;
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(240px, 0.85fr);
-  gap: 1.5rem;
-  padding: 1.5rem 1.75rem;
-  margin-bottom: 1.25rem;
-  border-radius: 16px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.88) 0%, rgba(240, 247, 255, 0.78) 100%);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(0, 86, 164, 0.16);
+  grid-template-columns: minmax(0, 1.6fr) minmax(250px, 0.85fr);
+  gap: 1.6rem;
+  padding: 1.65rem 1.85rem;
+  margin-bottom: 1.35rem;
+  border-radius: 18px;
+  color: #f8fafc;
+  background:
+    radial-gradient(circle at 14% 20%, rgba(80, 184, 72, 0.22) 0%, transparent 46%),
+    radial-gradient(circle at 88% 82%, rgba(34, 211, 238, 0.22) 0%, transparent 48%),
+    linear-gradient(135deg, #091e36 0%, #0d335c 52%, #0a4b73 100%);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(56, 189, 248, 0.28);
   box-shadow:
-    0 14px 36px rgba(14, 42, 71, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    0 18px 42px rgba(9, 30, 54, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .quota-hero-glass::before {
@@ -1942,7 +1946,37 @@ textarea:focus-visible {
   left: 0;
   right: 0;
   height: 3px;
-  background: linear-gradient(90deg, var(--slt-blue), var(--slt-green));
+  background: linear-gradient(90deg, #50b848 0%, #22d3ee 50%, #38bdf8 100%);
+}
+
+.hero-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(42px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.hero-orb-a {
+  width: 210px;
+  height: 210px;
+  top: -70px;
+  left: -40px;
+  background: rgba(80, 184, 72, 0.24);
+}
+
+.hero-orb-b {
+  width: 240px;
+  height: 240px;
+  bottom: -90px;
+  right: -50px;
+  background: rgba(6, 182, 212, 0.26);
+}
+
+.quota-hero-left,
+.quota-hero-right {
+  position: relative;
+  z-index: 1;
 }
 
 .quota-hero-eyebrow {
@@ -1950,11 +1984,11 @@ textarea:focus-visible {
   align-items: center;
   gap: 0.55rem;
   flex-wrap: wrap;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--text-muted);
+  color: rgba(226, 232, 240, 0.82);
   margin-bottom: 1rem;
 }
 
@@ -1965,6 +1999,8 @@ textarea:focus-visible {
   font-weight: 700;
   letter-spacing: 0.02em;
   text-transform: none;
+  border: 1px solid transparent;
+  backdrop-filter: blur(8px);
 }
 
 .quota-hero-gauge-row {
@@ -1987,6 +2023,10 @@ textarea:focus-visible {
   overflow: visible;
 }
 
+.arc-glow {
+  filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.42));
+}
+
 .arc-gauge-center {
   position: absolute;
   inset: 0;
@@ -2001,7 +2041,7 @@ textarea:focus-visible {
 
 .arc-gauge-value {
   font-family: var(--font-heading, 'Plus Jakarta Sans', sans-serif);
-  font-size: 1.55rem;
+  font-size: 1.6rem;
   font-weight: 800;
   color: var(--slt-navy);
   line-height: 1.1;
@@ -2016,6 +2056,14 @@ textarea:focus-visible {
   color: var(--text-muted);
 }
 
+.arc-gauge-center.dark .arc-gauge-value {
+  color: #ffffff;
+}
+
+.arc-gauge-center.dark .arc-gauge-sub {
+  color: rgba(203, 213, 225, 0.85);
+}
+
 .arc-gauge-center.compact {
   padding-top: 3px;
 }
@@ -2028,22 +2076,26 @@ textarea:focus-visible {
 
 .quota-hero-breakdown {
   flex: 1;
-  min-width: 210px;
+  min-width: 220px;
 }
 
 .quota-plan-heading {
   font-family: var(--font-heading, 'Plus Jakarta Sans', sans-serif);
-  font-size: 1.25rem;
+  font-size: 1.32rem;
   font-weight: 800;
-  color: var(--slt-navy);
+  color: #ffffff;
   letter-spacing: -0.02em;
   margin-bottom: 0.25rem;
 }
 
 .quota-expiry-line {
   font-size: 0.8rem;
-  color: var(--text-muted);
+  color: rgba(203, 213, 225, 0.88);
   margin-bottom: 0.85rem;
+}
+
+.quota-expiry-line strong {
+  color: #7dd3fc;
 }
 
 .quota-metric-strip {
@@ -2054,28 +2106,91 @@ textarea:focus-visible {
 }
 
 .quota-metric-cell {
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(0, 86, 164, 0.1);
-  border-radius: 10px;
-  padding: 0.6rem 0.75rem;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(10px);
+  border-radius: 11px;
+  padding: 0.62rem 0.78rem;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
 .quota-metric-cell span {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
+  letter-spacing: 0.05em;
+  color: rgba(203, 213, 225, 0.8);
 }
 
 .quota-metric-cell strong {
   font-family: var(--font-mono, monospace);
-  font-size: 0.96rem;
+  font-size: 0.98rem;
   font-weight: 700;
-  color: var(--slt-navy);
+  color: #ffffff;
+}
+
+/* Multi-Color Combined Available Data Pool Bar */
+.pool-bar-block {
+  margin-top: 0.95rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.pool-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.88);
+  margin-bottom: 0.42rem;
+}
+
+.pool-bar-head strong {
+  font-family: var(--font-mono, monospace);
+  color: #67e8f9;
+  font-size: 0.84rem;
+}
+
+.pool-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+  gap: 2px;
+}
+
+.pool-seg {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  min-width: 6px;
+}
+
+.pool-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.85rem;
+  margin-top: 0.45rem;
+  font-size: 0.71rem;
+  color: rgba(226, 232, 240, 0.85);
+}
+
+.pool-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pool-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
 }
 
 .quota-hero-right {
@@ -2084,46 +2199,63 @@ textarea:focus-visible {
   justify-content: center;
   gap: 1rem;
   padding-left: 1.5rem;
-  border-left: 1px solid rgba(0, 86, 164, 0.12);
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .hero-side-label {
   display: block;
-  font-size: 0.7rem;
+  font-size: 0.69rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
+  letter-spacing: 0.06em;
+  color: rgba(186, 230, 253, 0.78);
   margin-bottom: 0.25rem;
 }
 
 .hero-side-id {
   font-family: var(--font-mono, monospace);
-  font-size: 1.02rem;
+  font-size: 1.08rem;
   font-weight: 700;
-  color: var(--slt-navy);
+  color: #ffffff;
 }
 
 .hero-side-bill {
   font-family: var(--font-heading, 'Plus Jakarta Sans', sans-serif);
   font-size: 1.55rem;
   font-weight: 800;
-  color: var(--slt-blue);
+  color: #38bdf8;
   letter-spacing: -0.02em;
+}
+
+.hero-credit-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(80, 184, 72, 0.24);
+  color: #86efac;
+  border: 1px solid rgba(134, 239, 172, 0.35);
 }
 
 .hero-side-sub {
   font-size: 0.8rem;
-  color: var(--text-muted);
-  margin-top: 3px;
+  color: rgba(226, 232, 240, 0.82);
+  margin-top: 4px;
+}
+
+.hero-side-sub strong {
+  color: #ffffff;
 }
 
 .hero-side-divider {
   height: 1px;
-  background: rgba(0, 86, 164, 0.1);
+  background: rgba(255, 255, 255, 0.14);
 }
 
-/* Tier 2: Secondary Quotas & Individual Add-Ons (Peek -> Hover/Click Reveal) */
+/* Tier 2: Secondary Quotas & Individual Add-Ons (Color-Coded Glass + Hover/Click Reveal) */
 .quota-secondary-section {
   margin-bottom: 1.25rem;
 }
@@ -2142,8 +2274,8 @@ textarea:focus-visible {
   align-items: center;
   gap: 0.45rem;
   margin: 0;
-  font-size: 0.92rem;
-  font-weight: 700;
+  font-size: 0.94rem;
+  font-weight: 800;
   color: var(--slt-navy);
 }
 
@@ -2154,31 +2286,44 @@ textarea:focus-visible {
 
 .quota-peek-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 0.85rem;
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  gap: 0.9rem;
   align-items: start;
 }
 
 .quota-peek-card {
   position: relative;
+  overflow: hidden;
   cursor: pointer;
-  border-radius: 14px;
-  padding: 0.9rem 1rem;
-  background: rgba(255, 255, 255, 0.74);
+  border-radius: 15px;
+  padding: 1rem 1.05rem;
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, var(--cat-tint, rgba(0, 86, 164, 0.07)) 100%);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(0, 86, 164, 0.13);
-  box-shadow: 0 4px 16px rgba(14, 42, 71, 0.04);
+  border: 1px solid rgba(0, 86, 164, 0.15);
+  box-shadow: 0 6px 20px rgba(14, 42, 71, 0.06);
   transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease, background 0.22s ease;
+}
+
+.quota-peek-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--cat-from, #0056a4), var(--cat-to, #50b848));
 }
 
 .quota-peek-card:hover,
 .quota-peek-card:focus-visible,
 .quota-peek-card.expanded {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(0, 86, 164, 0.32);
-  box-shadow: 0 12px 28px rgba(14, 42, 71, 0.09);
-  transform: translateY(-2px);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.98) 0%, var(--cat-tint, rgba(0, 86, 164, 0.11)) 100%);
+  border-color: var(--cat-from, rgba(0, 86, 164, 0.42));
+  box-shadow: 0 14px 30px rgba(14, 42, 71, 0.11);
+  transform: translateY(-3px);
   outline: none;
 }
 
@@ -2195,11 +2340,15 @@ textarea:focus-visible {
 
 .quota-peek-cat {
   display: inline-block;
-  font-size: 0.67rem;
-  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--slt-blue);
+  background: var(--cat-tint, rgba(0, 86, 164, 0.1));
+  color: var(--cat-ink, var(--slt-blue));
+  margin-bottom: 3px;
 }
 
 .quota-peek-name {
@@ -2342,7 +2491,7 @@ textarea:focus-visible {
     padding-left: 0;
     padding-top: 1rem;
     border-left: none;
-    border-top: 1px solid rgba(0, 86, 164, 0.12);
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
   }
   .quota-hero-gauge-row {
     justify-content: center;
