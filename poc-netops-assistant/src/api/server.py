@@ -208,8 +208,20 @@ def health_check():
         "environment": "prod" if IS_PRODUCTION else "dev",
         "mcp_tools": tools,
         "crm_live_mode": agent.mcp_server.account_gateway.is_live_crm_enabled,
+        "mcp_hub_live_mode": agent.mcp_server.account_gateway.is_live_mcp_enabled,
+        "mcp_hub": agent.mcp_server.account_gateway.remote_mcp.get_status(),
         "edge_cache": cf_metrics,
         "llm_gateway": agent.rag.llm_gateway.get_status(),
+    }
+
+
+@app.get("/api/mcp-hub/status")
+def mcp_hub_status(discover: bool = False):
+    remote = agent.mcp_server.account_gateway.remote_mcp
+    tools = remote.list_tools(refresh=discover) if discover else list(remote._tools_cache)
+    return {
+        **remote.get_status(),
+        "tools": [t.get("name") for t in tools if isinstance(t, dict) and t.get("name")],
     }
 
 
@@ -344,6 +356,7 @@ def chat(
             detail="AI Assistant access is not enabled for the Technical Officer role. Use the Fault Ticket Review Queue."
         )
 
+    resolved_account_id = ident["subject"] if ident["authenticated"] and ident["subject"] else req.account_id
     turn_res = agent.run_agent(
         user_input=req.user_input.strip(),
         route_mode=req.route_mode,
@@ -353,6 +366,7 @@ def chat(
         session_memory=req.session_memory,
         user_role=effective_role,
         service_segment=effective_segment,
+        account_id=resolved_account_id,
     )
 
     governance.log_event(

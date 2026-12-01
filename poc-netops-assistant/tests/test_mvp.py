@@ -1680,6 +1680,79 @@ def test_existing_customer_persistent_chat_history_and_idor():
     assert deleted["deleted"] is True
 
 
+def test_remote_mcp_hub_otp_and_live_account_flow():
+    from mcp.remote_mcp_client import SLTMCPRemoteClient
+    from retrieval.account_service import SLTCustomerAccountGateway
+
+    fake_mcp = SLTMCPRemoteClient()
+    fake_mcp.base_url = "https://mcphub.sltdigitallab.lk"
+    fake_mcp.header_name = "X-API-Key"
+    fake_mcp.api_key = "test-live-mcp-key-123456"
+
+    def fake_call_tool(tool_name, arguments=None, timeout=20.0):
+        args = arguments or {}
+        if tool_name == "validate_customer_and_send_otp":
+            return {
+                "ok": True,
+                "tool": tool_name,
+                "data": {"session_id": "mcp-sess-991", "masked_contact": "071 *** 0026"},
+                "raw_text": '{"session_id": "mcp-sess-991"}',
+                "error": None,
+            }
+        if tool_name == "verify_otp_and_authenticate":
+            if args.get("otp_value") == "654321":
+                return {
+                    "ok": True,
+                    "tool": tool_name,
+                    "data": {"subscriber_id": "SUB-0112150026", "account_number": "SLT-LIVE-2150026", "package": "Web Family Plus"},
+                    "raw_text": '{"subscriber_id": "SUB-0112150026"}',
+                    "error": None,
+                }
+            return {"ok": False, "tool": tool_name, "data": {"error": "Invalid OTP"}, "raw_text": "Invalid OTP", "error": "Invalid OTP"}
+        if tool_name == "show_service_detail":
+            return {"ok": True, "tool": tool_name, "data": {"accountNo": "SLT-LIVE-2150026", "customerName": "Amal Jayawardena", "serviceType": "Fibre FTTH"}, "raw_text": "{}", "error": None}
+        if tool_name == "show_gb_balance":
+            return {"ok": True, "tool": tool_name, "data": {"package_name": "Web Family Plus", "limit": 100.0, "remaining": 64.5}, "raw_text": "{}", "error": None}
+        if tool_name == "show_last_payment":
+            return {"ok": True, "tool": tool_name, "data": {"outstandingBalance": 3250.0, "lastBilledDate": "2026-11-25"}, "raw_text": "{}", "error": None}
+        if tool_name == "show_fault_list":
+            return {"ok": True, "tool": tool_name, "data": {"faults": []}, "raw_text": "{}", "error": None}
+        if tool_name == "show_bill_history":
+            return {"ok": True, "tool": tool_name, "data": {"cycles": [{"billMonth": "2026-11", "billValue": 3250.0}]}, "raw_text": "{}", "error": None}
+        return {"ok": False, "tool": tool_name, "data": None, "raw_text": "", "error": "Unknown tool"}
+
+    with patch.object(fake_mcp, "call_tool", side_effect=fake_call_tool):
+        gw = SLTCustomerAccountGateway(remote_mcp=fake_mcp)
+        assert gw.is_live_mcp_enabled is True
+
+        # 1. Built-in demo number stays on DEMO_STUB
+        demo_otp = gw.request_otp("0112456789", "SMS")
+        assert demo_otp["auth_mode"] == "DEMO_STUB"
+        assert demo_otp["demo_otp_code"] is not None
+
+        # 2. Real SLT number uses live MCP Hub OTP flow
+        live_otp = gw.request_otp("0112150026", "SMS")
+        assert live_otp["auth_mode"] == "LIVE_MCP_HUB"
+        assert live_otp["demo_otp_code"] is None
+        assert live_otp["masked_destination"] == "071 *** 0026"
+
+        # 3. Verify live OTP & hydrate live account profile
+        ver = gw.verify_otp("0112150026", "654321")
+        assert ver["verified"] is True
+        assert ver["auth_mode"] == "LIVE_MCP_HUB"
+        assert ver["profile"]["is_mock_data"] is False
+        assert ver["profile"]["account_id"] == "SLT-LIVE-2150026"
+        assert ver["profile"]["data_remaining_gb"] == 64.5
+        assert ver["profile"]["current_balance_rs"] == 3250.0
+
+        # 4. Live MCP tool context query for billing
+        ctx = gw.query_live_mcp_account_context("0112150026", "Show my bill history")
+        assert ctx is not None
+        assert "show_bill_history" in ctx["tools_called"]
+        assert ctx["results"]["bill_history"]["cycles"][0]["billValue"] == 3250.0
+
+
+
 
 
 

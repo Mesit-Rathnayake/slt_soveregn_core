@@ -30,3 +30,9 @@ services:
         sync: false
       - key: SLT_KB_AUTH_SECRET
         sync: false
+      - key: SLT_MCP_HUB_URL
+        value: https://mcphub.sltdigitallab.lk
+      - key: SLT_MCP_HUB_HEADER_NAME
+        value: X-API-Key
+      - key: SLT_MCP_HUB_API_KEY
+        sync: false

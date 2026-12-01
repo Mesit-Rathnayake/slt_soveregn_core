@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 import time
@@ -579,7 +580,8 @@ class SLTMobitelUnifiedAgent:
         kb_endpoint_override: str | None = None,
         session_memory: dict | None = None,
         user_role: str = "Existing Customer",
-        service_segment: str = "Fibre"
+        service_segment: str = "Fibre",
+        account_id: str | None = None,
     ) -> dict:
         t0 = time.perf_counter()
         trace_steps = []
@@ -814,11 +816,12 @@ class SLTMobitelUnifiedAgent:
                 "ticket" in clean_user_input.lower() and any(w in clean_user_input.lower() for w in ("status", "track", "check", "progress"))
             )
             is_account_req = bool(re.search(
-                r"\b(?:my\s+account|my\s+profile|my\s+bill\b|my\s+billing|account\s+status|account\s+details|account\s+overview|show\s+my\s+account|view\s+my\s+account)\b|"
-                r"\b(?:can\s+you\s+check|please\s+check|check)\s+my\s+(?:data\s+)?(?:quota|balance|usage|bill)\b|"
-                r"\b(?:how\s+much\s+(?:data|quota)\s+do\s+i\s+have|what\s+is\s+my\s+(?:remaining\s+)?(?:data|quota|balance|bill))\b",
+                r"\b(?:my\s+account|my\s+profile|my\s+bill\b|my\s+billing|my\s+last\s+payment|my\s+payment|my\s+daily\s+usage|my\s+wallet|my\s+faults?|account\s+status|account\s+details|account\s+overview|show\s+my\s+account|view\s+my\s+account)\b|"
+                r"\b(?:can\s+you\s+check|please\s+check|check|show)\s+my\s+(?:data\s+)?(?:quota|balance|usage|bill|bills|bill\s+history|last\s+payment|daily\s+usage|extra\s+gb|vas|wallet|faults?)\b|"
+                r"\b(?:how\s+much\s+(?:data|quota)\s+do\s+i\s+have|what\s+is\s+my\s+(?:remaining\s+)?(?:data|quota|balance|bill|last\s+payment|outstanding))\b",
                 clean_user_input.lower()
             )) and not any(w in clean_user_input.lower() for w in ("how do i", "how to", "ussd", "code"))
+            active_account_id = (account_id or "").strip() or "SLT-ACC-0112456789"
 
             if is_fault_ticketing:
                 if user_role == "New Customer":
@@ -863,7 +866,7 @@ class SLTMobitelUnifiedAgent:
                     mcp_rep = self.mcp_server.call_tool(
                         mcp_tool_used,
                         {
-                            "account_number": "SLT-ACC-0112456789",
+                            "account_number": active_account_id,
                             "service_type": svc_type,
                             "issue_description": issue_desc,
                             "contact_number": "071 234 5678"
@@ -955,64 +958,116 @@ class SLTMobitelUnifiedAgent:
                     mcp_tool_used = "slt_get_account_profile (blocked_by_rbac)"
                     handover_md = ""
                 else:
-                    mcp_tool_used = "slt_get_account_profile"
-                    trace_steps.append(f"Step 3 (MCP Tool `{mcp_tool_used}`): Fetching account profile ({service_segment}).")
-                    mcp_rep = self.mcp_server.call_tool(
-                        mcp_tool_used,
-                        {"account_number": "SLT-ACC-0112456789", "service_segment": service_segment}
+                    live_mcp_ctx = self.mcp_server.account_gateway.query_live_mcp_account_context(
+                        active_account_id, clean_user_input
                     )
-                    rep = mcp_rep["structuredContent"]
-                    quota_unit = rep.get("quota_unit", "GB")
-                    sig_label = rep.get("signal_metric_label", "Optical Rx Power")
-                    sig_val = rep.get("signal_metric_value", f"{rep['optical_rx_power_dbm']} dBm")
-                    asks_quota_only = bool(re.search(r"\b(?:quota|data|usage|balance)\b", clean_user_input.lower())) and not bool(
-                        re.search(r"\b(?:account|profile|overview|status|details)\b", clean_user_input.lower())
-                    )
-                    if asks_quota_only:
-                        if "quota_available" not in active_memory["facts"] and rep["data_remaining_gb"] > 0:
-                            active_memory["facts"].append("quota_available")
-                        headline = "Data Quota Status"
-                        troubleshoot_note = (
-                            "\n\nSince your data quota is **not exceeded**, your slow speed is not caused by data throttling. "
-                            "Try restarting your router, checking Ethernet/Wi-Fi interference, or logging a fault ticket in **My Account & Fault Tickets**."
-                            if active_memory.get("active_topic") == "router_troubleshooting"
-                            else ""
-                        )
-                        answer_md = (
-                            f"### Your Current Quota ({rep.get('service_segment', service_segment)} · `{rep['account_id']}`)\n\n"
-                            f"- **Subscribed Package:** {rep['subscribed_package']}\n"
-                            f"- **{rep.get('quota_label', 'Data Remaining')}:** **{rep['data_remaining_gb']} {quota_unit}** out of {rep['data_total_gb']} {quota_unit}\n"
-                            f"- **Connection Status:** `{rep['connection_status']}`"
-                            f"{troubleshoot_note}"
-                        )
+                    if live_mcp_ctx:
+                        tools_label = ", ".join(live_mcp_ctx["tools_called"])
+                        mcp_tool_used = f"slt_mcp_hub:{tools_label}"
+                        trace_steps.append(f"Step 3 (Live SLT MCP Hub `{tools_label}`): Fetched real-time subscriber data.")
+                        live_json_str = json.dumps(live_mcp_ctx["results"], indent=2, default=str)[:4500]
+                        synth_answer = ""
+                        if inference_engine in ("GEMINI_CLOUD", "AWS_BEDROCK"):
+                            try:
+                                sys_prompt = (
+                                    "You are the SLTMobitel Customer Support Assistant. "
+                                    "Answer the customer's question using ONLY the verified live SLTMobitel MCP Hub JSON data provided below. "
+                                    "Never invent figures, prices, dates, or package names not present in the JSON. "
+                                    "Format cleanly in concise markdown with bullet points."
+                                )
+                                usr_prompt = (
+                                    f"Customer question: {clean_user_input}\n\n"
+                                    f"Verified Live SLTMobitel MCP Hub Data (tools: {tools_label}):\n```json\n{live_json_str}\n```"
+                                )
+                                llm_text, _, _ = self.rag.llm_gateway.generate_text(
+                                    system_prompt=sys_prompt,
+                                    user_prompt=usr_prompt,
+                                    inference_mode=inference_engine,
+                                    max_tokens=700,
+                                )
+                                synth_answer = (llm_text or "").strip()
+                            except Exception:
+                                synth_answer = ""
+                        if not synth_answer:
+                            synth_answer = (
+                                f"### Live SLTMobitel Account Data (`{live_mcp_ctx['connection_number']}`)\n\n"
+                                f"Retrieved via `{tools_label}`:\n\n```json\n{live_json_str}\n```"
+                            )
+                        headline = f"Live Account Telemetry ({live_mcp_ctx['connection_number']})"
+                        answer_md = synth_answer
+                        key_points = [f"Source: Live SLTMobitel MCP Hub ({tools_label})"]
+                        has_knowledge = True
+                        severity = "KB_HIGH"
+                        confidence = "HIGH"
+                        esc_req = False
+                        esc_target = "MySLT Self-Care"
+                        citations = [f"SLTMobitel Live MCP Hub ({tools_label})"]
+                        chunks = [{
+                            "text": live_json_str,
+                            "title": f"SLT Live MCP Hub ({tools_label})",
+                            "source": "https://mcphub.sltdigitallab.lk",
+                        }]
+                        engine_used = f"LIVE_MCP_HUB+{inference_engine}"
+                        handover_md = ""
                     else:
-                        headline = f"Account Overview ({rep['account_id']})"
-                        answer_md = (
-                            f"### Account Profile & Connection Overview ({rep.get('service_segment', service_segment)})\n\n"
-                            f"- **Account Number:** `{rep['account_id']}`\n"
-                            f"- **Customer Name:** {rep['customer_name']}\n"
-                            f"- **Service Type:** {rep.get('service_category', service_segment)}\n"
-                            f"- **Connection Status:** `{rep['connection_status']}`\n"
-                            f"- **Subscribed Package:** {rep['subscribed_package']}\n"
-                            f"- **{rep.get('quota_label', 'Data Balance')}:** {rep['data_remaining_gb']} {quota_unit} remaining of {rep['data_total_gb']} {quota_unit}\n"
-                            f"- **Current Bill:** Rs. {rep['current_balance_rs']:,.2f} (Due: {rep['bill_due_date']})\n"
-                            f"- **{sig_label}:** {sig_val}\n"
-                            f"- **Open Support Tickets:** {rep['open_tickets_count']}"
+                        mcp_tool_used = "slt_get_account_profile"
+                        trace_steps.append(f"Step 3 (MCP Tool `{mcp_tool_used}`): Fetching account profile ({service_segment}).")
+                        mcp_rep = self.mcp_server.call_tool(
+                            mcp_tool_used,
+                            {"account_number": active_account_id, "service_segment": service_segment}
                         )
-                    key_points = []
-                    has_knowledge = True
-                    severity = "KB_HIGH"
-                    confidence = "HIGH"
-                    esc_req = False
-                    esc_target = "MySLT Self-Care"
-                    citations = ["SLTMobitel Customer Data Gateway"]
-                    chunks = [{
-                        "text": answer_md,
-                        "title": "SLT Customer Account Profile",
-                        "source": "slt_customer_data_gateway"
-                    }]
-                    engine_used = "CUSTOMER_ACCOUNT_GATEWAY"
-                    handover_md = ""
+                        rep = mcp_rep["structuredContent"]
+                        quota_unit = rep.get("quota_unit", "GB")
+                        sig_label = rep.get("signal_metric_label", "Optical Rx Power")
+                        sig_val = rep.get("signal_metric_value", f"{rep['optical_rx_power_dbm']} dBm")
+                        asks_quota_only = bool(re.search(r"\b(?:quota|data|usage|balance)\b", clean_user_input.lower())) and not bool(
+                            re.search(r"\b(?:account|profile|overview|status|details)\b", clean_user_input.lower())
+                        )
+                        if asks_quota_only:
+                            if "quota_available" not in active_memory["facts"] and rep["data_remaining_gb"] > 0:
+                                active_memory["facts"].append("quota_available")
+                            headline = "Data Quota Status"
+                            troubleshoot_note = (
+                                "\n\nSince your data quota is **not exceeded**, your slow speed is not caused by data throttling. "
+                                "Try restarting your router, checking Ethernet/Wi-Fi interference, or logging a fault ticket in **My Account & Fault Tickets**."
+                                if active_memory.get("active_topic") == "router_troubleshooting"
+                                else ""
+                            )
+                            answer_md = (
+                                f"### Your Current Quota ({rep.get('service_segment', service_segment)} · `{rep['account_id']}`)\n\n"
+                                f"- **Subscribed Package:** {rep['subscribed_package']}\n"
+                                f"- **{rep.get('quota_label', 'Data Remaining')}:** **{rep['data_remaining_gb']} {quota_unit}** out of {rep['data_total_gb']} {quota_unit}\n"
+                                f"- **Connection Status:** `{rep['connection_status']}`"
+                                f"{troubleshoot_note}"
+                            )
+                        else:
+                            headline = f"Account Overview ({rep['account_id']})"
+                            answer_md = (
+                                f"### Account Profile & Connection Overview ({rep.get('service_segment', service_segment)})\n\n"
+                                f"- **Account Number:** `{rep['account_id']}`\n"
+                                f"- **Customer Name:** {rep['customer_name']}\n"
+                                f"- **Service Type:** {rep.get('service_category', service_segment)}\n"
+                                f"- **Connection Status:** `{rep['connection_status']}`\n"
+                                f"- **Subscribed Package:** {rep['subscribed_package']}\n"
+                                f"- **{rep.get('quota_label', 'Data Balance')}:** {rep['data_remaining_gb']} {quota_unit} remaining of {rep['data_total_gb']} {quota_unit}\n"
+                                f"- **Current Bill:** Rs. {rep['current_balance_rs']:,.2f} (Due: {rep['bill_due_date']})\n"
+                                f"- **{sig_label}:** {sig_val}\n"
+                                f"- **Open Support Tickets:** {rep['open_tickets_count']}"
+                            )
+                        key_points = []
+                        has_knowledge = True
+                        severity = "KB_HIGH"
+                        confidence = "HIGH"
+                        esc_req = False
+                        esc_target = "MySLT Self-Care"
+                        citations = ["SLTMobitel Customer Data Gateway"]
+                        chunks = [{
+                            "text": answer_md,
+                            "title": "SLT Customer Account Profile",
+                            "source": "slt_customer_data_gateway"
+                        }]
+                        engine_used = "CUSTOMER_ACCOUNT_GATEWAY"
+                        handover_md = ""
 
             else:
                 filter_params = self._parse_package_filter_query(

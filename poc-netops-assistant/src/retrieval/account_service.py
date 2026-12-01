@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import secrets
@@ -5,6 +6,8 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+from mcp.remote_mcp_client import SLTMCPRemoteClient
 
 
 class SLTCustomerAccountGateway:
@@ -138,7 +141,8 @@ class SLTCustomerAccountGateway:
         self,
         api_key: str | None = None,
         api_endpoint: str | None = None,
-        env_path: Path | None = None
+        env_path: Path | None = None,
+        remote_mcp: SLTMCPRemoteClient | None = None,
     ):
         self.env_path = env_path or (Path(__file__).resolve().parents[2] / ".env")
         loaded_key, loaded_endpoint = self._load_env_credentials()
@@ -149,8 +153,10 @@ class SLTCustomerAccountGateway:
             or loaded_endpoint
             or "https://api.slt.lk/crm/v1/customer"
         )
+        self.remote_mcp = remote_mcp or SLTMCPRemoteClient(env_path=self.env_path)
         self._lock = threading.RLock()
         self._otp_store: dict[str, dict] = {}
+        self._live_authenticated: dict[str, dict] = {}
         self._rr_pointer: int = 0
         self._mock_tickets = [
             {
@@ -272,6 +278,16 @@ class SLTCustomerAccountGateway:
             and len(self.api_key) > 8
         )
 
+    @property
+    def is_live_mcp_enabled(self) -> bool:
+        """Returns True if the live SLTMobitel MCP Hub (`mcphub.sltdigitallab.lk`) is configured."""
+        return bool(self.remote_mcp and self.remote_mcp.is_configured)
+
+    def is_live_authenticated(self, identifier: str) -> bool:
+        digits = self._normalize_connection_number(identifier)
+        with self._lock:
+            return digits in self._live_authenticated
+
     @staticmethod
     def _normalize_connection_number(raw: str) -> str:
         digits = re.sub(r"\D", "", str(raw or ""))
@@ -305,22 +321,99 @@ class SLTCustomerAccountGateway:
             return dict(self.SUBSCRIBER_DIRECTORY["0112456789"])
         return dict(self.SUBSCRIBER_DIRECTORY["0112889941"])
 
+    @staticmethod
+    def _extract_mcp_field(data, *keys, default=""):
+        if isinstance(data, dict):
+            for k in keys:
+                if k in data and data[k] not in (None, ""):
+                    return data[k]
+            for v in data.values():
+                if isinstance(v, dict):
+                    found = SLTCustomerAccountGateway._extract_mcp_field(v, *keys, default=None)
+                    if found not in (None, ""):
+                        return found
+        return default
+
     def request_otp(self, connection_number: str, channel: str = "SMS") -> dict:
         """
         Initiates OTP authentication for a subscriber connection number.
-        Automatically resolves the subscriber's connection type & masked delivery target.
+        - Demo directory numbers use the built-in demo OTP flow for safe testing.
+        - Real SLT connection numbers route through the live SLTMobitel MCP Hub
+          (`validate_customer_and_send_otp`) when configured.
         """
         digits = self._normalize_connection_number(connection_number)
-        if len(digits) < 9 or len(digits) > 10:
-            raise ValueError("Please enter a valid 9 or 10 digit SLTMobitel connection number (e.g. 0112456789 or 0712345678).")
+        if len(digits) < 9 or len(digits) > 11:
+            raise ValueError("Please enter a valid 9 to 11 digit SLTMobitel connection number (e.g. 0112456789 or 0712345678).")
 
-        ch = "EMAIL" if str(channel).strip().upper() == "EMAIL" else "SMS"
+        ch_raw = str(channel).strip().upper()
+        ch = "EMAIL" if ch_raw == "EMAIL" else ("VOICE" if ch_raw == "VOICE" else "SMS")
+
+        # Live SLTMobitel MCP Hub OTP for non-demo real subscriber numbers
+        if digits not in self.SUBSCRIBER_DIRECTORY and self.is_live_mcp_enabled:
+            media_map = {"SMS": 1, "EMAIL": 2, "VOICE": 3}
+            mcp_res = self.remote_mcp.call_tool(
+                "validate_customer_and_send_otp",
+                {"telephone_no": digits, "otp_media": media_map.get(ch, 1)},
+                timeout=20.0,
+            )
+            if mcp_res.get("ok"):
+                data = mcp_res.get("data")
+                raw_text = mcp_res.get("raw_text", "")
+                session_id = str(self._extract_mcp_field(data, "session_id", "sessionId", "otpSessionId") or "").strip()
+                if not session_id and raw_text:
+                    m_sid = re.search(r"session[_\s-]*id[\"'=:\s]+([A-Za-z0-9_\-]+)", raw_text, re.IGNORECASE)
+                    if m_sid:
+                        session_id = m_sid.group(1)
+
+                # Check if SLT explicitly rejected the number in the payload
+                err_msg = str(self._extract_mcp_field(data, "error", "errorMessage") or "").strip()
+                if not session_id and (err_msg or "not found" in raw_text.lower() or "invalid" in raw_text.lower()):
+                    raise ValueError(err_msg or raw_text or "Could not validate this SLTMobitel connection number.")
+
+                if session_id:
+                    masked = str(
+                        self._extract_mcp_field(
+                            data,
+                            "masked_contact",
+                            "maskedContact",
+                            "contact",
+                            "masked_destination",
+                            "email",
+                            "mobile",
+                        )
+                        or self._mask_contact(digits, ch)
+                    )
+                    sub_guess = self._lookup_subscriber_record(digits)
+                    with self._lock:
+                        self._otp_store[digits] = {
+                            "mode": "LIVE_MCP",
+                            "mcp_session_id": session_id,
+                            "channel": ch,
+                            "expires_at": time.time() + 300,
+                            "attempts": 0,
+                            "service_segment": sub_guess["service_segment"],
+                        }
+                    return {
+                        "sent": True,
+                        "auth_mode": "LIVE_MCP_HUB",
+                        "connection_number": digits,
+                        "channel": ch,
+                        "masked_destination": masked,
+                        "expires_in_seconds": 300,
+                        "detected_service_segment": sub_guess["service_segment"],
+                        "demo_otp_code": None,
+                        "message": f"A live 6-digit SLTMobitel OTP has been sent via {ch} to {masked}.",
+                    }
+            elif os.getenv("SLT_ENV", "dev").strip().lower() == "prod":
+                raise ValueError(f"Live SLTMobitel OTP service unavailable: {mcp_res.get('error', 'Connection error')}")
+
         sub = self._lookup_subscriber_record(digits)
         otp_code = f"{secrets.randbelow(900000) + 100000}"
         expires_at = time.time() + 300  # 5 minutes
 
         with self._lock:
             self._otp_store[digits] = {
+                "mode": "DEMO_STUB",
                 "otp": otp_code,
                 "channel": ch,
                 "expires_at": expires_at,
@@ -333,6 +426,7 @@ class SLTCustomerAccountGateway:
 
         return {
             "sent": True,
+            "auth_mode": "DEMO_STUB",
             "connection_number": digits,
             "channel": ch,
             "masked_destination": masked_target,
@@ -344,7 +438,7 @@ class SLTCustomerAccountGateway:
         }
 
     def verify_otp(self, connection_number: str, otp_code: str) -> dict:
-        """Verifies the 6-digit OTP and returns the subscriber's full profile with auto-detected service type."""
+        """Verifies the 6-digit OTP (via live MCP Hub or demo stub) and returns the subscriber's profile."""
         digits = self._normalize_connection_number(connection_number)
         with self._lock:
             entry = self._otp_store.get(digits)
@@ -359,15 +453,63 @@ class SLTCustomerAccountGateway:
                 self._otp_store.pop(digits, None)
                 return {"verified": False, "error": "Too many failed OTP attempts. Please request a new OTP."}
 
-            if not secrets.compare_digest(str(otp_code).strip(), entry["otp"]):
-                return {"verified": False, "error": "Invalid OTP code. Please check and try again."}
+            mode = entry.get("mode", "DEMO_STUB")
+            if mode == "DEMO_STUB":
+                if not secrets.compare_digest(str(otp_code).strip(), entry["otp"]):
+                    return {"verified": False, "error": "Invalid OTP code. Please check and try again."}
+                self._otp_store.pop(digits, None)
+                seg = entry["service_segment"]
+            else:
+                mcp_session_id = entry.get("mcp_session_id", "")
+                seg = entry["service_segment"]
 
-            self._otp_store.pop(digits, None)
-            seg = entry["service_segment"]
+        if mode == "LIVE_MCP":
+            mcp_res = self.remote_mcp.call_tool(
+                "verify_otp_and_authenticate",
+                {
+                    "telephone_no": digits,
+                    "session_id": mcp_session_id,
+                    "otp_value": str(otp_code).strip(),
+                },
+                timeout=25.0,
+            )
+            data = mcp_res.get("data")
+            raw_text = mcp_res.get("raw_text", "")
+            err_msg = str(self._extract_mcp_field(data, "error", "errorMessage") or "").strip()
+            failed = (
+                not mcp_res.get("ok")
+                or bool(err_msg)
+                or (isinstance(data, dict) and data.get("success") is False)
+                or ("invalid otp" in raw_text.lower() or "expired" in raw_text.lower() or "failed" in raw_text.lower())
+            )
+            if failed:
+                return {
+                    "verified": False,
+                    "error": err_msg or raw_text or "Invalid or expired OTP code. Please try again.",
+                }
+
+            with self._lock:
+                self._otp_store.pop(digits, None)
+                self._live_authenticated[digits] = {
+                    "auth_data": data,
+                    "raw_text": raw_text,
+                    "authenticated_at": time.time(),
+                }
+
+            profile = self._build_live_mcp_profile(digits, auth_data=data)
+            return {
+                "verified": True,
+                "auth_mode": "LIVE_MCP_HUB",
+                "connection_number": digits,
+                "account_id": profile["account_id"],
+                "service_segment": profile["service_segment"],
+                "profile": profile,
+            }
 
         profile = self.get_account_profile(digits, service_segment=seg)
         return {
             "verified": True,
+            "auth_mode": "DEMO_STUB",
             "connection_number": digits,
             "account_id": profile["account_id"],
             "service_segment": profile["service_segment"],
@@ -448,6 +590,217 @@ class SLTCustomerAccountGateway:
             "division": officer["division"],
         }
 
+    @staticmethod
+    def _safe_float(val, default: float = 0.0) -> float:
+        try:
+            if isinstance(val, (int, float)):
+                return float(val)
+            m = re.search(r"-?\d+(?:\.\d+)?", str(val).replace(",", ""))
+            return float(m.group(0)) if m else default
+        except Exception:
+            return default
+
+    def _build_live_mcp_profile(self, digits: str, auth_data: dict | None = None) -> dict:
+        """
+        Aggregates live subscriber profile from SLTMobitel MCP Hub (`mcphub.sltdigitallab.lk`)
+        using `show_service_detail`, `show_gb_balance`, `show_last_payment`, and `show_fault_list`.
+        """
+        svc_res = self.remote_mcp.call_tool("show_service_detail", {"telephone_no": digits}, timeout=15.0)
+        gb_res = self.remote_mcp.call_tool("show_gb_balance", {"telephone_no": digits}, timeout=15.0)
+        pay_res = self.remote_mcp.call_tool("show_last_payment", {"telephone_no": digits}, timeout=15.0)
+        flt_res = self.remote_mcp.call_tool("show_fault_list", {"telephone_no": digits}, timeout=15.0)
+
+        svc = svc_res.get("data") if svc_res.get("ok") else {}
+        gb = gb_res.get("data") if gb_res.get("ok") else {}
+        pay = pay_res.get("data") if pay_res.get("ok") else {}
+        flt = flt_res.get("data") if flt_res.get("ok") else {}
+
+        acc_num = str(
+            self._extract_mcp_field(svc, "accountNo", "account_number", "accountNumber")
+            or self._extract_mcp_field(auth_data or {}, "account_number", "accountNo")
+            or f"SLT-ACC-{digits}"
+        )
+        pkg_name = str(
+            self._extract_mcp_field(gb, "package_name", "packageName", "package", "my_package_summary")
+            or self._extract_mcp_field(svc, "packageName", "package_name", "package")
+            or self._extract_mcp_field(auth_data or {}, "package", "package_name")
+            or "SLTMobitel Active Plan"
+        )
+        cust_name = str(
+            self._extract_mcp_field(svc, "customerName", "customer_name", "subscriberName", "name")
+            or self._extract_mcp_field(auth_data or {}, "customer_name", "subscriber_id", "name")
+            or f"SLT Subscriber ({digits})"
+        )
+
+        # Detect service segment from live service detail
+        svc_blob = json.dumps(svc, default=str).lower() if svc else ""
+        if "fibre" in svc_blob or "fiber" in svc_blob or "ftth" in svc_blob:
+            seg, cat = "Fibre", "Fibre Broadband (FTTH)"
+        elif "lte" in svc_blob or "4g" in svc_blob:
+            seg, cat = "Broadband", "Home Broadband (4G LTE)"
+        elif "peo" in svc_blob:
+            seg, cat = "PEOTV", "PEOTV"
+        else:
+            fallback_sub = self._lookup_subscriber_record(digits)
+            seg, cat = fallback_sub["service_segment"], fallback_sub["service_category"]
+
+        # Extract GB balance metrics defensively across possible SLT payload shapes
+        data_total = self._safe_float(
+            self._extract_mcp_field(gb, "limit", "total_gb", "totalGB", "package_limit", "standard_total"),
+            0.0,
+        )
+        data_remaining = self._safe_float(
+            self._extract_mcp_field(gb, "remaining", "remaining_gb", "remainingGB", "available_gb", "standard_remaining"),
+            0.0,
+        )
+        if data_total == 0.0 and data_remaining > 0.0:
+            used_val = self._safe_float(self._extract_mcp_field(gb, "used", "used_gb", "usedGB"), 0.0)
+            data_total = round(data_remaining + used_val, 2)
+
+        outstanding = self._safe_float(
+            self._extract_mcp_field(pay, "outstandingBalance", "outstanding_balance", "billAmount", "bill_amount"),
+            0.0,
+        )
+        last_billed = str(
+            self._extract_mcp_field(pay, "lastBilledDate", "last_billed_date", "dueDate") or "Current Cycle"
+        )
+
+        # Normalize fault list
+        fault_items = []
+        if isinstance(flt, list):
+            fault_items = flt
+        elif isinstance(flt, dict):
+            for k in ("faults", "faultList", "data", "items", "records"):
+                if isinstance(flt.get(k), list):
+                    fault_items = flt[k]
+                    break
+
+        current_tickets, previous_tickets = [], []
+        for idx, item in enumerate(fault_items[:15]):
+            if not isinstance(item, dict):
+                continue
+            status_val = str(item.get("status") or item.get("faultStatus") or "OPEN").upper()
+            mapped = {
+                "ticket_id": str(item.get("faultId") or item.get("fault_id") or item.get("id") or f"SLT-FLT-{idx+1}"),
+                "account_id": acc_num,
+                "service_type": str(item.get("serviceName") or item.get("service_name") or cat),
+                "fault_category": str(item.get("natureOfFault") or item.get("faultType") or "SLT Logged Fault"),
+                "status": "RESOLVED" if any(w in status_val for w in ("CLOS", "RESOLV", "COMPLET")) else "IN_PROGRESS",
+                "created_at": str(item.get("date") or item.get("createdDate") or ""),
+                "issue_description": str(item.get("description") or item.get("natureOfFault") or item.get("serviceName") or "Logged via SLT CSM"),
+                "assigned_team": "SLTMobitel Regional Support",
+                "assigned_officer": str(item.get("assignedOfficer") or "SLTMobitel Field Ops"),
+                "officer_updates": [],
+            }
+            if mapped["status"] == "RESOLVED":
+                previous_tickets.append(mapped)
+            else:
+                current_tickets.append(mapped)
+
+        profile = {
+            "account_id": acc_num,
+            "connection_number": digits,
+            "telephone_number": digits,
+            "email": str(self._extract_mcp_field(svc, "email", "emailAddress") or "Verified via MySLT"),
+            "customer_name": cust_name,
+            "service_address": str(self._extract_mcp_field(svc, "address", "serviceAddress") or "Registered SLTMobitel Premises"),
+            "service_segment": seg,
+            "service_category": cat,
+            "connection_status": str(self._extract_mcp_field(svc, "status", "connectionStatus") or "ACTIVE"),
+            "subscribed_package": pkg_name,
+            "monthly_rental_rs": 0.0,
+            "current_balance_rs": outstanding,
+            "credit_limit_rs": max(15000.0, outstanding),
+            "available_credit_rs": max(0.0, max(15000.0, outstanding) - outstanding),
+            "bill_due_date": last_billed,
+            "data_total_gb": data_total,
+            "data_remaining_gb": data_remaining,
+            "quota_label": "Remaining Data Balance",
+            "quota_unit": "GB",
+            "signal_metric_label": "MCP Live Session",
+            "signal_metric_value": "Verified (mcphub.sltdigitallab.lk)",
+            "optical_rx_power_dbm": 0.0,
+            "open_tickets_count": len(current_tickets),
+            "current_tickets": current_tickets,
+            "previous_tickets": previous_tickets,
+            "recent_tickets": (current_tickets + previous_tickets)[:6],
+            "is_mock_data": False,
+            "gateway_status": "CONNECTED_LIVE_MCP_HUB (mcphub.sltdigitallab.lk)",
+            "live_mcp_raw": {
+                "service_detail": svc,
+                "gb_balance": gb,
+                "last_payment": pay,
+                "fault_list": flt,
+            },
+        }
+        with self._lock:
+            if digits in self._live_authenticated:
+                self._live_authenticated[digits]["profile"] = profile
+        return profile
+
+    def query_live_mcp_account_context(self, identifier: str, user_query: str) -> dict | None:
+        """
+        For a live-authenticated Existing Customer, invokes the exact SLTMobitel MCP Hub
+        read-only tool(s) matching their question and returns structured live telemetry.
+        """
+        digits = self._normalize_connection_number(identifier)
+        if not self.is_live_authenticated(digits):
+            return None
+
+        q = user_query.lower()
+        tools_called: list[str] = []
+        results: dict[str, object] = {}
+
+        if any(w in q for w in ("bill", "invoice", "history", "statement", "past 3")):
+            tools_called.append("show_bill_history")
+            results["bill_history"] = self.remote_mcp.call_tool("show_bill_history", {"telephone_no": digits})
+            tools_called.append("show_last_payment")
+            results["last_payment"] = self.remote_mcp.call_tool("show_last_payment", {"telephone_no": digits})
+        elif any(w in q for w in ("payment", "paid", "outstanding", "due")):
+            tools_called.append("show_last_payment")
+            results["last_payment"] = self.remote_mcp.call_tool("show_last_payment", {"telephone_no": digits})
+        elif any(w in q for w in ("daily usage", "today usage", "per day", "day usage")):
+            bill_day = datetime.now(timezone.utc).day
+            tools_called.append("show_daily_usage")
+            results["daily_usage"] = self.remote_mcp.call_tool("show_daily_usage", {"telephone_no": digits, "bill_date": bill_day})
+        elif any(w in q for w in ("extra gb", "extra data", "top up", "top-up")):
+            gb_res = self.remote_mcp.call_tool("show_gb_balance", {"telephone_no": digits})
+            pkg_name = str(self._extract_mcp_field(gb_res.get("data"), "package_name", "packageName", "package") or "")
+            tools_called.extend(["show_gb_balance", "show_extra_gb_packages"])
+            results["gb_balance"] = gb_res
+            if pkg_name:
+                results["extra_gb_packages"] = self.remote_mcp.call_tool(
+                    "show_extra_gb_packages", {"telephone_no": digits, "package_name": pkg_name}
+                )
+        elif any(w in q for w in ("vas", "add-on", "addon", "bundle")):
+            gb_res = self.remote_mcp.call_tool("show_gb_balance", {"telephone_no": digits})
+            pkg_name = str(self._extract_mcp_field(gb_res.get("data"), "package_name", "packageName", "package") or "")
+            tools_called.extend(["show_gb_balance", "show_vas_data_bundle_packages"])
+            results["gb_balance"] = gb_res
+            if pkg_name:
+                results["vas_data_bundles"] = self.remote_mcp.call_tool(
+                    "show_vas_data_bundle_packages", {"telephone_no": digits, "package_name": pkg_name}
+                )
+        elif any(w in q for w in ("fault", "complaint", "ticket")):
+            tools_called.append("show_fault_list")
+            results["fault_list"] = self.remote_mcp.call_tool("show_fault_list", {"telephone_no": digits})
+        elif any(w in q for w in ("wallet", "prepaid", "reload")):
+            tools_called.extend(["show_lte_subscriber_status", "show_lte_wallet_detail", "show_lte_purchased_packages"])
+            results["lte_status"] = self.remote_mcp.call_tool("show_lte_subscriber_status", {"telephone_no": digits})
+            results["lte_wallet"] = self.remote_mcp.call_tool("show_lte_wallet_detail", {"telephone_no": digits})
+            results["lte_packages"] = self.remote_mcp.call_tool("show_lte_purchased_packages", {"telephone_no": digits})
+        else:
+            tools_called.extend(["show_gb_balance", "show_service_detail", "show_last_payment"])
+            results["gb_balance"] = self.remote_mcp.call_tool("show_gb_balance", {"telephone_no": digits})
+            results["service_detail"] = self.remote_mcp.call_tool("show_service_detail", {"telephone_no": digits})
+            results["last_payment"] = self.remote_mcp.call_tool("show_last_payment", {"telephone_no": digits})
+
+        return {
+            "connection_number": digits,
+            "tools_called": tools_called,
+            "results": {k: (v.get("data") if isinstance(v, dict) else v) for k, v in results.items()},
+        }
+
     def get_account_profile(self, identifier: str = "0112456789", service_segment: str | None = None) -> dict:
         """
         Fetches customer account overview, credit limit, subscribed package, data balance,
@@ -457,6 +810,13 @@ class SLTCustomerAccountGateway:
         clean_id = re.sub(r"[^0-9a-zA-Z\-]", "", str(identifier)).strip() or "0112456789"
         digits = self._normalize_connection_number(clean_id)
         acc_num = clean_id if clean_id.startswith("SLT-ACC-") else f"SLT-ACC-{digits}"
+
+        # Live SLTMobitel MCP Hub profile for OTP-verified real customers
+        if self.is_live_authenticated(digits):
+            try:
+                return self._build_live_mcp_profile(digits)
+            except Exception:
+                pass
 
         if self.is_live_crm_enabled:
             try:
