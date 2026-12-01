@@ -1710,15 +1710,40 @@ def test_remote_mcp_hub_otp_and_live_account_flow():
                 }
             return {"ok": False, "tool": tool_name, "data": {"error": "Invalid OTP"}, "raw_text": "Invalid OTP", "error": "Invalid OTP"}
         if tool_name == "show_service_detail":
-            return {"ok": True, "tool": tool_name, "data": {"accountNo": "SLT-LIVE-2150026", "customerName": "Amal Jayawardena", "serviceType": "Fibre FTTH"}, "raw_text": "{}", "error": None}
+            return {
+                "ok": True,
+                "tool": tool_name,
+                "data": {
+                    "accountNo": "SLT-LIVE-2150026",
+                    "customerName": "Amal Jayawardena",
+                    "serviceType": "Fibre FTTH",
+                    "listofBBSService": [{"serviceID": "BB-0112150026", "packageName": "Web Family Plus", "serviceStatus": "ACTIVE"}],
+                },
+                "raw_text": "{}",
+                "error": None,
+            }
         if tool_name == "show_gb_balance":
-            return {"ok": True, "tool": tool_name, "data": {"package_name": "Web Family Plus", "limit": 100.0, "remaining": 64.5}, "raw_text": "{}", "error": None}
+            return {
+                "ok": True,
+                "tool": tool_name,
+                "data": {
+                    "my_package_summary": {"limit": "115.0", "used": "50.5", "volume_unit": "GB"},
+                    "bonus_data": [{"name": "Loyalty Bonus", "limit": "20.0", "used": "5.0", "volume_unit": "GB", "expiry_date": "2026-12-31"}],
+                    "free_data": [{"name": "Free Night Data", "limit": "50.0", "used": "10.0", "volume_unit": "GB"}],
+                },
+                "raw_text": "{}",
+                "error": None,
+            }
         if tool_name == "show_last_payment":
             return {"ok": True, "tool": tool_name, "data": {"outstandingBalance": 3250.0, "lastBilledDate": "2026-11-25"}, "raw_text": "{}", "error": None}
         if tool_name == "show_fault_list":
             return {"ok": True, "tool": tool_name, "data": {"faults": []}, "raw_text": "{}", "error": None}
         if tool_name == "show_bill_history":
-            return {"ok": True, "tool": tool_name, "data": {"cycles": [{"billMonth": "2026-11", "billValue": 3250.0}]}, "raw_text": "{}", "error": None}
+            return {"ok": True, "tool": tool_name, "data": {"cycles": [{"billMonth": "2026-11", "billValue": 3250.0, "payments": 3000.0, "outstanding": 250.0}]}, "raw_text": "{}", "error": None}
+        if tool_name == "show_extra_gb_packages":
+            return {"ok": True, "tool": tool_name, "data": [{"packageId": 101, "name": "5 GB Extra", "volume": "5 GB", "price": 500}], "raw_text": "{}", "error": None}
+        if tool_name == "show_vas_data_bundle_packages":
+            return {"ok": True, "tool": tool_name, "data": [{"packageId": 202, "name": "YouTube 7 Days", "price": 250, "validity": "7 Days"}], "raw_text": "{}", "error": None}
         return {"ok": False, "tool": tool_name, "data": None, "raw_text": "", "error": "Unknown tool"}
 
     with patch.object(fake_mcp, "call_tool", side_effect=fake_call_tool):
@@ -1742,8 +1767,15 @@ def test_remote_mcp_hub_otp_and_live_account_flow():
         assert ver["auth_mode"] == "LIVE_MCP_HUB"
         assert ver["profile"]["is_mock_data"] is False
         assert ver["profile"]["account_id"] == "SLT-LIVE-2150026"
+        assert ver["profile"]["subscribed_package"] == "Web Family Plus"
+        assert not ver["profile"]["subscribed_package"].startswith("{")
         assert ver["profile"]["data_remaining_gb"] == 64.5
         assert ver["profile"]["current_balance_rs"] == 3250.0
+        assert len(ver["profile"]["data_buckets"]) == 3
+        assert len(ver["profile"]["active_services"]) == 1
+        assert len(ver["profile"]["billing_summary"]["cycles"]) == 1
+        assert len(ver["profile"]["available_extra_gb"]) == 1
+        assert len(ver["profile"]["available_vas_bundles"]) == 1
 
         # 4. Live MCP tool context query for billing
         ctx = gw.query_live_mcp_account_context("0112150026", "Show my bill history")

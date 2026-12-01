@@ -11,6 +11,13 @@ import {
   ClipboardCheck,
   Wrench,
   MapPin,
+  Database,
+  Receipt,
+  Layers,
+  Code2,
+  ChevronDown,
+  ChevronUp,
+  RefreshCw,
 } from 'lucide-react';
 import MarkdownText from './MarkdownText.jsx';
 
@@ -105,6 +112,8 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const [lookupId, setLookupId] = useState('FLT-2026-1042');
   const [lookupResult, setLookupResult] = useState(null);
   const [selectedTicket, setSelectedTicket] = useState(null);
+  const [addonTab, setAddonTab] = useState('extra_gb'); // 'extra_gb' | 'vas'
+  const [showRawTelemetry, setShowRawTelemetry] = useState(false);
 
   const loadProfile = async () => {
     setLoadingProfile(true);
@@ -240,31 +249,51 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
     );
   }
 
-  const dataPct = profile
-    ? Math.min(100, Math.round((profile.data_remaining_gb / profile.data_total_gb) * 100))
-    : 0;
+  const dataPct =
+    profile && Number(profile.data_total_gb) > 0
+      ? Math.min(100, Math.max(0, Math.round((Number(profile.data_remaining_gb) / Number(profile.data_total_gb)) * 100)))
+      : 0;
+  const planTitle =
+    typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
+      ? profile.subscribed_package.split('(')[0].trim()
+      : 'SLTMobitel Active Plan';
+  const dataBuckets = Array.isArray(profile?.data_buckets) ? profile.data_buckets : [];
+  const activeServices = Array.isArray(profile?.active_services) ? profile.active_services : [];
+  const billCycles = Array.isArray(profile?.billing_summary?.cycles) ? profile.billing_summary.cycles : [];
+  const extraGbOffers = Array.isArray(profile?.available_extra_gb) ? profile.available_extra_gb : [];
+  const vasOffers = Array.isArray(profile?.available_vas_bundles) ? profile.available_vas_bundles : [];
 
   return (
     <div>
       {/* Clean Sub-Navigation to Avoid Long Page Clutter */}
-      <div className="subtabs">
+      <div className="subtabs" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          <button
+            className={`subtab ${subTab === 'overview' ? 'active' : ''}`}
+            onClick={() => setSubTab('overview')}
+          >
+            <Activity size={15} /> Account &amp; Tickets
+          </button>
+          <button
+            className={`subtab ${subTab === 'report' ? 'active' : ''}`}
+            onClick={() => setSubTab('report')}
+          >
+            <Ticket size={15} /> Report a Fault
+          </button>
+          <button
+            className={`subtab ${subTab === 'track' ? 'active' : ''}`}
+            onClick={() => setSubTab('track')}
+          >
+            <Search size={15} /> Track Ticket ID
+          </button>
+        </div>
         <button
-          className={`subtab ${subTab === 'overview' ? 'active' : ''}`}
-          onClick={() => setSubTab('overview')}
+          type="button"
+          className="subtab"
+          onClick={loadProfile}
+          title="Refresh live account telemetry"
         >
-          <Activity size={15} /> Account &amp; Tickets
-        </button>
-        <button
-          className={`subtab ${subTab === 'report' ? 'active' : ''}`}
-          onClick={() => setSubTab('report')}
-        >
-          <Ticket size={15} /> Report a Fault
-        </button>
-        <button
-          className={`subtab ${subTab === 'track' ? 'active' : ''}`}
-          onClick={() => setSubTab('track')}
-        >
-          <Search size={15} /> Track Ticket ID
+          <RefreshCw size={14} /> Refresh
         </button>
       </div>
 
@@ -285,7 +314,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
           <div className="stat-card">
             <div className="stat-label">Subscribed Plan ({profile.service_segment || serviceSegment})</div>
             <div className="stat-value" style={{ fontSize: '1.1rem' }}>
-              {profile.subscribed_package.split('(')[0].trim()}
+              {planTitle}
             </div>
             <div className="stat-sub">
               {profile.signal_metric_label || 'Optical Rx'}: {profile.signal_metric_value || `${profile.optical_rx_power_dbm} dBm`}
@@ -301,23 +330,175 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
               <div className="progress-fill" style={{ width: `${dataPct}%` }} />
             </div>
             <div className="stat-sub">
-              {dataPct}% of {profile.data_total_gb} {profile.quota_unit || 'GB'}
+              {dataPct}% remaining of {profile.data_total_gb} {profile.quota_unit || 'GB'}
             </div>
           </div>
 
           <div className="stat-card">
-            <div className="stat-label">Current Bill &amp; Credit</div>
+            <div className="stat-label">Current Bill &amp; Payment</div>
             <div className="stat-value">
-              Rs. {Number(profile.current_balance_rs).toLocaleString()}
+              Rs. {Number(profile.current_balance_rs || 0).toLocaleString()}
             </div>
             <div className="stat-sub">
-              Due: {profile.bill_due_date} · Credit Limit:{' '}
-              <strong>Rs. {Number(profile.credit_limit_rs || 15000).toLocaleString()}</strong>
+              Billed: {profile.bill_due_date}
+              {Number(profile.last_payment_rs) > 0
+                ? ` · Last Payment: Rs. ${Number(profile.last_payment_rs).toLocaleString()}`
+                : ` · Credit Limit: Rs. ${Number(profile.credit_limit_rs || 15000).toLocaleString()}`}
             </div>
             <div className="stat-sub" style={{ color: '#00a859', fontWeight: 600 }}>
-              Available Credit: Rs. {Number(profile.available_credit_rs || 0).toLocaleString()}
+              {profile.is_mock_data
+                ? `Available Credit: Rs. ${Number(profile.available_credit_rs || 0).toLocaleString()}`
+                : `Gateway: Live MySLT MCP Hub`}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Live Data Buckets: Main, Bonus, Free Data, Extra GB & Active Add-Ons */}
+      {subTab === 'overview' && profile && dataBuckets.length > 0 && (
+        <div className="panel-card">
+          <h3>
+            <Database size={18} /> Data Quotas, Free Data, Bonus &amp; Active Add-Ons ({dataBuckets.length})
+          </h3>
+          <div className="dashboard-grid" style={{ marginBottom: 0 }}>
+            {dataBuckets.map((b, idx) => {
+              const pct = b.limit > 0 ? Math.min(100, Math.max(0, Math.round((b.remaining / b.limit) * 100))) : 0;
+              return (
+                <div key={`${b.name}-${idx}`} className="stat-card" style={{ padding: '0.9rem 1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                    <span className="stat-label" style={{ marginBottom: 0 }}>{b.category}</span>
+                    <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>{pct}% left</span>
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: '0.96rem', color: '#0e2a47', margin: '0.35rem 0 0.25rem' }}>
+                    {b.name}
+                  </div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0056a4' }}>
+                    {b.remaining} {b.unit}{' '}
+                    <span style={{ fontSize: '0.78rem', fontWeight: 500, color: '#64748b' }}>
+                      / {b.limit} {b.unit} (Used: {b.used} {b.unit})
+                    </span>
+                  </div>
+                  <div className="progress-track" style={{ margin: '0.45rem 0' }}>
+                    <div className="progress-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                  {b.expiry_date && (
+                    <div className="stat-sub">Valid until: <strong>{b.expiry_date}</strong></div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Active Services (Broadband, Voice, PEOTV) */}
+      {subTab === 'overview' && profile && activeServices.length > 0 && (
+        <div className="panel-card">
+          <h3>
+            <Layers size={18} /> Active SLTMobitel Services ({activeServices.length})
+          </h3>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Service Type</th>
+                <th>Plan / Name</th>
+                <th>Service ID</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeServices.map((s, idx) => (
+                <tr key={`${s.service_id}-${idx}`}>
+                  <td><strong>{s.type}</strong></td>
+                  <td>{s.name}</td>
+                  <td><code>{s.service_id || '—'}</code></td>
+                  <td><strong style={{ color: '#00a859' }}>{s.status}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Billing History (Past 3 Months) */}
+      {subTab === 'overview' && profile && billCycles.length > 0 && (
+        <div className="panel-card">
+          <h3>
+            <Receipt size={18} /> Billing History &amp; Payments (Past {billCycles.length} Cycles)
+          </h3>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Bill Month</th>
+                <th>Bill Value (Rs.)</th>
+                <th>Payments (Rs.)</th>
+                <th>Outstanding (Rs.)</th>
+                <th>Code / Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {billCycles.map((c, idx) => (
+                <tr key={`${c.bill_month}-${idx}`}>
+                  <td><strong>{c.bill_month}</strong></td>
+                  <td>Rs. {Number(c.bill_value || 0).toLocaleString()}</td>
+                  <td style={{ color: '#00a859', fontWeight: 600 }}>Rs. {Number(c.payments || 0).toLocaleString()}</td>
+                  <td>Rs. {Number(c.outstanding || 0).toLocaleString()}</td>
+                  <td><code>{c.bill_code || '—'}</code></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Available Extra GB & VAS Data Add-On Packs */}
+      {subTab === 'overview' && profile && (extraGbOffers.length > 0 || vasOffers.length > 0) && (
+        <div className="panel-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.85rem' }}>
+            <h3 style={{ margin: 0 }}>
+              <Database size={18} /> Available Extra GB &amp; Data Add-Ons
+            </h3>
+            <div style={{ display: 'flex', gap: '0.4rem' }}>
+              <button
+                type="button"
+                className={`subtab ${addonTab === 'extra_gb' ? 'active' : ''}`}
+                onClick={() => setAddonTab('extra_gb')}
+              >
+                Extra GB ({extraGbOffers.length})
+              </button>
+              <button
+                type="button"
+                className={`subtab ${addonTab === 'vas' ? 'active' : ''}`}
+                onClick={() => setAddonTab('vas')}
+              >
+                VAS Data Bundles ({vasOffers.length})
+              </button>
+            </div>
+          </div>
+
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Pack / Volume</th>
+                <th>Price (Rs.)</th>
+                <th>Validity</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(addonTab === 'extra_gb' ? extraGbOffers : vasOffers).map((o, idx) => (
+                <tr key={`${o.package_id}-${idx}`}>
+                  <td>{o.category}</td>
+                  <td>
+                    <strong>{o.name}</strong>
+                    {o.volume_gb ? <span style={{ color: '#64748b' }}> ({o.volume_gb})</span> : null}
+                  </td>
+                  <td><strong>Rs. {Number(o.price_rs || 0).toLocaleString()}</strong></td>
+                  <td>{o.validity || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -447,6 +628,53 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                 )}
               </div>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Collapsible Live MCP Hub Telemetry Inspector */}
+      {subTab === 'overview' && profile && profile.live_mcp_raw && (
+        <div className="panel-card" style={{ padding: '0.85rem 1.15rem' }}>
+          <button
+            type="button"
+            onClick={() => setShowRawTelemetry((v) => !v)}
+            style={{
+              width: '100%',
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              cursor: 'pointer',
+              color: '#0e2a47',
+              fontWeight: 700,
+              fontSize: '0.86rem',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Code2 size={16} color="#0056a4" />
+              Live MCP Hub Raw Telemetry Inspector ({Object.keys(profile.live_mcp_raw).length} sources)
+            </span>
+            {showRawTelemetry ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </button>
+          {showRawTelemetry && (
+            <pre
+              style={{
+                marginTop: '0.8rem',
+                padding: '0.85rem',
+                borderRadius: '10px',
+                background: '#0b192c',
+                color: '#e2e8f0',
+                fontSize: '0.75rem',
+                lineHeight: 1.5,
+                maxHeight: '420px',
+                overflow: 'auto',
+                fontFamily: 'var(--font-mono, monospace)',
+              }}
+            >
+              {JSON.stringify(profile.live_mcp_raw, null, 2)}
+            </pre>
           )}
         </div>
       )}

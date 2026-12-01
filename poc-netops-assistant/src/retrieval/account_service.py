@@ -328,9 +328,37 @@ class SLTCustomerAccountGateway:
                 if k in data and data[k] not in (None, ""):
                     return data[k]
             for v in data.values():
-                if isinstance(v, dict):
+                if isinstance(v, (dict, list)):
                     found = SLTCustomerAccountGateway._extract_mcp_field(v, *keys, default=None)
                     if found not in (None, ""):
+                        return found
+        elif isinstance(data, list):
+            for item in data:
+                if isinstance(item, (dict, list)):
+                    found = SLTCustomerAccountGateway._extract_mcp_field(item, *keys, default=None)
+                    if found not in (None, ""):
+                        return found
+        return default
+
+    @staticmethod
+    def _extract_mcp_str(data, *keys, default: str = "") -> str:
+        """Like _extract_mcp_field, but strictly returns scalar strings/numbers (never raw dicts/lists)."""
+        if isinstance(data, dict):
+            for k in keys:
+                if k in data:
+                    val = data[k]
+                    if isinstance(val, (str, int, float)) and str(val).strip():
+                        return str(val).strip()
+            for v in data.values():
+                if isinstance(v, (dict, list)):
+                    found = SLTCustomerAccountGateway._extract_mcp_str(v, *keys, default="")
+                    if found:
+                        return found
+        elif isinstance(data, list):
+            for item in data:
+                if isinstance(item, (dict, list)):
+                    found = SLTCustomerAccountGateway._extract_mcp_str(item, *keys, default="")
+                    if found:
                         return found
         return default
 
@@ -600,37 +628,263 @@ class SLTCustomerAccountGateway:
         except Exception:
             return default
 
+    @classmethod
+    def _parse_data_buckets(cls, gb_payload) -> list[dict]:
+        """
+        Recursively extracts EVERY data usage bucket from SLT's `show_gb_balance` payload:
+        Main Package, Standard/Anytime, Free/Bonus/Loyalty Data, Extra GB, and VAS/Data Add-ons.
+        """
+        buckets: list[dict] = []
+        seen_keys: set[tuple] = set()
+
+        def _label_from_key(raw_key: str) -> str:
+            k = raw_key.lower()
+            if any(w in k for w in ("extra", "topup", "top_up")):
+                return "Extra GB"
+            if any(w in k for w in ("bonus", "loyalty")):
+                return "Bonus Data"
+            if any(w in k for w in ("free", "happy", "midnight", "promo")):
+                return "Free Data"
+            if any(w in k for w in ("vas", "addon", "add_on", "bundle", "youtube", "zoom", "gaming", "messenger", "lms")):
+                return "Data Add-On / VAS"
+            return "Main Package"
+
+        def _try_extract_bucket(d: dict, parent_key: str) -> bool:
+            has_metric = any(
+                k in d
+                for k in (
+                    "limit", "used", "remaining", "remaining_gb", "total_gb", "used_gb",
+                    "volume", "package_limit", "available", "percentage",
+                )
+            )
+            if not has_metric:
+                return False
+
+            limit_v = cls._safe_float(
+                d.get("limit") if d.get("limit") is not None else (
+                    d.get("total_gb") if d.get("total_gb") is not None else (
+                        d.get("totalGB") if d.get("totalGB") is not None else d.get("volume")
+                    )
+                ),
+                0.0,
+            )
+            used_v = cls._safe_float(
+                d.get("used") if d.get("used") is not None else (
+                    d.get("used_gb") if d.get("used_gb") is not None else d.get("usedGB")
+                ),
+                0.0,
+            )
+            rem_raw = (
+                d.get("remaining") if d.get("remaining") is not None else (
+                    d.get("remaining_gb") if d.get("remaining_gb") is not None else (
+                        d.get("remainingGB") if d.get("remainingGB") is not None else d.get("available")
+                    )
+                )
+            )
+            if rem_raw is not None and str(rem_raw).strip() != "":
+                rem_v = cls._safe_float(rem_raw, 0.0)
+            elif limit_v > 0:
+                rem_v = round(max(0.0, limit_v - used_v), 2)
+            else:
+                rem_v = 0.0
+
+            if limit_v == 0.0 and (used_v > 0 or rem_v > 0):
+                limit_v = round(used_v + rem_v, 2)
+
+            if limit_v == 0.0 and used_v == 0.0 and rem_v == 0.0:
+                return False
+
+            unit = str(d.get("volume_unit") or d.get("unit") or "GB").strip()
+            name = str(
+                d.get("name")
+                or d.get("package_name")
+                or d.get("packageName")
+                or d.get("service_name")
+                or d.get("description")
+                or d.get("title")
+                or parent_key.replace("_", " ").title()
+                or "Data Quota"
+            ).strip()
+            category = _label_from_key(f"{parent_key} {name}")
+            expiry = str(d.get("expiry_date") or d.get("expiryDate") or d.get("expire_date") or d.get("validity") or "").strip()
+            pct = (
+                cls._safe_float(d.get("percentage"), -1.0)
+                if d.get("percentage") is not None
+                else (round((rem_v / limit_v) * 100, 1) if limit_v > 0 else 0.0)
+            )
+            sig = (name.lower(), round(limit_v, 2), round(used_v, 2), round(rem_v, 2), expiry)
+            if sig in seen_keys:
+                return True
+            seen_keys.add(sig)
+            buckets.append({
+                "category": category,
+                "name": name,
+                "used": round(used_v, 2),
+                "remaining": round(rem_v, 2),
+                "limit": round(limit_v, 2),
+                "unit": unit,
+                "percentage": max(0.0, min(100.0, round(pct, 1))),
+                "expiry_date": expiry,
+            })
+            return True
+
+        def _walk(node, parent_key: str = ""):
+            if isinstance(node, dict):
+                _try_extract_bucket(node, parent_key)
+                for k, v in node.items():
+                    if isinstance(v, (dict, list)):
+                        _walk(v, k)
+            elif isinstance(node, list):
+                for item in node:
+                    if isinstance(item, (dict, list)):
+                        _walk(item, parent_key)
+
+        _walk(gb_payload, "main_package")
+        return buckets
+
+    @classmethod
+    def _parse_active_services(cls, svc_payload) -> list[dict]:
+        """Extracts Broadband, Voice, and PEOTV services from `show_service_detail`."""
+        services: list[dict] = []
+        if not isinstance(svc_payload, dict):
+            return services
+        mapping = [
+            ("listofBBSService", "Broadband"),
+            ("listofVoiceService", "Voice"),
+            ("listofPEOService", "PEOTV"),
+            ("broadband", "Broadband"),
+            ("voice", "Voice"),
+            ("peotv", "PEOTV"),
+        ]
+
+        def _scan(d: dict):
+            for key, label in mapping:
+                items = d.get(key)
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict):
+                            services.append({
+                                "type": label,
+                                "service_id": str(it.get("serviceID") or it.get("serviceId") or it.get("service_id") or it.get("id") or ""),
+                                "name": str(it.get("packageName") or it.get("serviceName") or it.get("productName") or it.get("name") or label),
+                                "status": str(it.get("serviceStatus") or it.get("status") or "ACTIVE"),
+                            })
+                        elif isinstance(it, str) and it.strip():
+                            services.append({"type": label, "service_id": it.strip(), "name": label, "status": "ACTIVE"})
+            for v in d.values():
+                if isinstance(v, dict):
+                    _scan(v)
+
+        _scan(svc_payload)
+        return services
+
+    @classmethod
+    def _parse_bill_cycles(cls, bill_payload) -> list[dict]:
+        """Extracts past billing cycles from `show_bill_history`."""
+        cycles: list[dict] = []
+        raw_list = []
+        if isinstance(bill_payload, list):
+            raw_list = bill_payload
+        elif isinstance(bill_payload, dict):
+            for k in ("cycles", "billHistory", "bill_history", "bills", "data", "records", "items"):
+                if isinstance(bill_payload.get(k), list):
+                    raw_list = bill_payload[k]
+                    break
+            if not raw_list:
+                for v in bill_payload.values():
+                    if isinstance(v, list) and v and isinstance(v[0], dict):
+                        raw_list = v
+                        break
+        for row in raw_list[:6]:
+            if not isinstance(row, dict):
+                continue
+            cycles.append({
+                "bill_month": str(row.get("billMonth") or row.get("bill_month") or row.get("month") or row.get("billDate") or "Cycle"),
+                "bill_value": cls._safe_float(row.get("billValue") if row.get("billValue") is not None else row.get("billAmount"), 0.0),
+                "payments": cls._safe_float(row.get("payments") if row.get("payments") is not None else row.get("paidAmount"), 0.0),
+                "outstanding": cls._safe_float(row.get("outstanding") if row.get("outstanding") is not None else row.get("outstandingBalance"), 0.0),
+                "bill_code": str(row.get("billCode") or row.get("bill_code") or row.get("status") or ""),
+            })
+        return cycles
+
+    @classmethod
+    def _parse_offer_list(cls, payload, kind: str) -> list[dict]:
+        """Extracts available Extra GB or VAS data add-on packages."""
+        offers: list[dict] = []
+
+        def _collect(node, category: str = ""):
+            if isinstance(node, list):
+                for item in node:
+                    if isinstance(item, dict):
+                        pkg_id = item.get("packageId") or item.get("package_id") or item.get("id") or item.get("OFFERING_ID")
+                        name = item.get("name") or item.get("packageName") or item.get("package_name") or item.get("OFFERING_NAME") or item.get("volume")
+                        if pkg_id is not None or name:
+                            offers.append({
+                                "category": category or kind,
+                                "package_id": str(pkg_id or ""),
+                                "name": str(name or "Add-On Pack"),
+                                "volume_gb": str(item.get("volume") or item.get("DATA_VOLUME_GB") or item.get("data") or ""),
+                                "price_rs": cls._safe_float(item.get("price") if item.get("price") is not None else item.get("PRICE_LKR_WITH_TAX"), 0.0),
+                                "tax_rs": cls._safe_float(item.get("tax"), 0.0),
+                                "validity": str(item.get("validity") or item.get("VALIDITY") or ""),
+                            })
+                    elif isinstance(item, list):
+                        _collect(item, category)
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    if isinstance(v, (list, dict)):
+                        cat = str(node.get("category") or node.get("categoryName") or k).replace("_", " ").title()
+                        _collect(v, cat)
+
+        _collect(payload, kind)
+        return offers[:24]
+
     def _build_live_mcp_profile(self, digits: str, auth_data: dict | None = None) -> dict:
         """
-        Aggregates live subscriber profile from SLTMobitel MCP Hub (`mcphub.sltdigitallab.lk`)
-        using `show_service_detail`, `show_gb_balance`, `show_last_payment`, and `show_fault_list`.
+        Aggregates full live subscriber profile from SLTMobitel MCP Hub (`mcphub.sltdigitallab.lk`)
+        using `show_service_detail`, `show_gb_balance`, `show_last_payment`, `show_bill_history`,
+        `show_fault_list`, plus available `show_extra_gb_packages` and `show_vas_data_bundle_packages`.
         """
         svc_res = self.remote_mcp.call_tool("show_service_detail", {"telephone_no": digits}, timeout=15.0)
         gb_res = self.remote_mcp.call_tool("show_gb_balance", {"telephone_no": digits}, timeout=15.0)
         pay_res = self.remote_mcp.call_tool("show_last_payment", {"telephone_no": digits}, timeout=15.0)
+        bill_res = self.remote_mcp.call_tool("show_bill_history", {"telephone_no": digits}, timeout=15.0)
         flt_res = self.remote_mcp.call_tool("show_fault_list", {"telephone_no": digits}, timeout=15.0)
 
         svc = svc_res.get("data") if svc_res.get("ok") else {}
         gb = gb_res.get("data") if gb_res.get("ok") else {}
         pay = pay_res.get("data") if pay_res.get("ok") else {}
+        bill_hist = bill_res.get("data") if bill_res.get("ok") else {}
         flt = flt_res.get("data") if flt_res.get("ok") else {}
 
-        acc_num = str(
-            self._extract_mcp_field(svc, "accountNo", "account_number", "accountNumber")
-            or self._extract_mcp_field(auth_data or {}, "account_number", "accountNo")
+        acc_num = (
+            self._extract_mcp_str(svc, "accountNo", "account_number", "accountNumber")
+            or self._extract_mcp_str(auth_data or {}, "account_number", "accountNo")
             or f"SLT-ACC-{digits}"
         )
-        pkg_name = str(
-            self._extract_mcp_field(gb, "package_name", "packageName", "package", "my_package_summary")
-            or self._extract_mcp_field(svc, "packageName", "package_name", "package")
-            or self._extract_mcp_field(auth_data or {}, "package", "package_name")
+        pkg_name = (
+            self._extract_mcp_str(gb, "package_name", "packageName", "subscriber_package", "plan_name", "planName")
+            or self._extract_mcp_str(svc, "packageName", "package_name", "bb_package_name", "productName")
+            or self._extract_mcp_str(auth_data or {}, "package_name", "packageName", "package")
             or "SLTMobitel Active Plan"
         )
-        cust_name = str(
-            self._extract_mcp_field(svc, "customerName", "customer_name", "subscriberName", "name")
-            or self._extract_mcp_field(auth_data or {}, "customer_name", "subscriber_id", "name")
+        cust_name = (
+            self._extract_mcp_str(svc, "customerName", "customer_name", "subscriberName", "fullName")
+            or self._extract_mcp_str(auth_data or {}, "customer_name", "subscriber_name", "subscriber_id")
             or f"SLT Subscriber ({digits})"
         )
+
+        # Fetch available Extra GB & VAS Data Add-On bundles for this customer's real package
+        extra_gb_raw, vas_raw = {}, {}
+        if pkg_name and pkg_name != "SLTMobitel Active Plan":
+            egb_res = self.remote_mcp.call_tool(
+                "show_extra_gb_packages", {"telephone_no": digits, "package_name": pkg_name}, timeout=12.0
+            )
+            vas_res = self.remote_mcp.call_tool(
+                "show_vas_data_bundle_packages", {"telephone_no": digits, "package_name": pkg_name}, timeout=12.0
+            )
+            extra_gb_raw = egb_res.get("data") if egb_res.get("ok") else {}
+            vas_raw = vas_res.get("data") if vas_res.get("ok") else {}
 
         # Detect service segment from live service detail
         svc_blob = json.dumps(svc, default=str).lower() if svc else ""
@@ -644,26 +898,46 @@ class SLTCustomerAccountGateway:
             fallback_sub = self._lookup_subscriber_record(digits)
             seg, cat = fallback_sub["service_segment"], fallback_sub["service_category"]
 
-        # Extract GB balance metrics defensively across possible SLT payload shapes
-        data_total = self._safe_float(
-            self._extract_mcp_field(gb, "limit", "total_gb", "totalGB", "package_limit", "standard_total"),
-            0.0,
-        )
-        data_remaining = self._safe_float(
-            self._extract_mcp_field(gb, "remaining", "remaining_gb", "remainingGB", "available_gb", "standard_remaining"),
-            0.0,
-        )
-        if data_total == 0.0 and data_remaining > 0.0:
-            used_val = self._safe_float(self._extract_mcp_field(gb, "used", "used_gb", "usedGB"), 0.0)
-            data_total = round(data_remaining + used_val, 2)
+        # Parse ALL data buckets (Main Package, Bonus, Free Data, Extra GB, VAS Add-ons)
+        data_buckets = self._parse_data_buckets(gb)
+        active_services = self._parse_active_services(svc)
+        bill_cycles = self._parse_bill_cycles(bill_hist)
+        available_extra_gb = self._parse_offer_list(extra_gb_raw, "Extra GB")
+        available_vas_bundles = self._parse_offer_list(vas_raw, "VAS Add-On")
 
+        # Main KPI quota numbers: prefer primary bucket if parsed, else fallback extraction
+        if data_buckets:
+            primary_bucket = data_buckets[0]
+            data_total = primary_bucket["limit"]
+            data_remaining = primary_bucket["remaining"]
+            quota_unit = primary_bucket["unit"] or "GB"
+        else:
+            data_total = self._safe_float(
+                self._extract_mcp_str(gb, "limit", "total_gb", "totalGB", "package_limit"), 0.0
+            )
+            used_val = self._safe_float(self._extract_mcp_str(gb, "used", "used_gb", "usedGB"), 0.0)
+            rem_str = self._extract_mcp_str(gb, "remaining", "remaining_gb", "remainingGB", "available_gb")
+            data_remaining = self._safe_float(rem_str, max(0.0, round(data_total - used_val, 2))) if rem_str else max(0.0, round(data_total - used_val, 2))
+            quota_unit = self._extract_mcp_str(gb, "volume_unit", "unit") or "GB"
+
+        # Billing KPIs from show_last_payment + show_bill_history
         outstanding = self._safe_float(
-            self._extract_mcp_field(pay, "outstandingBalance", "outstanding_balance", "billAmount", "bill_amount"),
-            0.0,
+            self._extract_mcp_str(pay, "outstandingBalance", "outstanding_balance", "billAmount", "bill_amount"), 0.0
         )
-        last_billed = str(
-            self._extract_mcp_field(pay, "lastBilledDate", "last_billed_date", "dueDate") or "Current Cycle"
+        bill_amount = self._safe_float(
+            self._extract_mcp_str(pay, "billAmount", "bill_amount"), 0.0
         )
+        last_payment_amount = self._safe_float(
+            self._extract_mcp_str(pay, "lastPaymentAmount", "last_payment_amount", "paymentAmount"), 0.0
+        )
+        last_billed = (
+            self._extract_mcp_str(pay, "lastBilledDate", "last_billed_date", "dueDate", "billDate")
+            or (bill_cycles[0]["bill_month"] if bill_cycles else "Current Cycle")
+        )
+        if outstanding == 0.0 and bill_cycles:
+            outstanding = bill_cycles[0].get("outstanding", 0.0) or bill_cycles[0].get("bill_value", 0.0)
+        if bill_amount == 0.0 and bill_cycles:
+            bill_amount = bill_cycles[0].get("bill_value", 0.0)
 
         # Normalize fault list
         fault_items = []
@@ -701,25 +975,37 @@ class SLTCustomerAccountGateway:
             "account_id": acc_num,
             "connection_number": digits,
             "telephone_number": digits,
-            "email": str(self._extract_mcp_field(svc, "email", "emailAddress") or "Verified via MySLT"),
+            "email": self._extract_mcp_str(svc, "email", "emailAddress") or "Verified via MySLT",
             "customer_name": cust_name,
-            "service_address": str(self._extract_mcp_field(svc, "address", "serviceAddress") or "Registered SLTMobitel Premises"),
+            "service_address": self._extract_mcp_str(svc, "address", "serviceAddress") or "Registered SLTMobitel Premises",
             "service_segment": seg,
             "service_category": cat,
-            "connection_status": str(self._extract_mcp_field(svc, "status", "connectionStatus") or "ACTIVE"),
+            "connection_status": self._extract_mcp_str(svc, "status", "connectionStatus", "serviceStatus") or "ACTIVE",
             "subscribed_package": pkg_name,
-            "monthly_rental_rs": 0.0,
+            "monthly_rental_rs": bill_amount,
             "current_balance_rs": outstanding,
+            "last_payment_rs": last_payment_amount,
             "credit_limit_rs": max(15000.0, outstanding),
             "available_credit_rs": max(0.0, max(15000.0, outstanding) - outstanding),
             "bill_due_date": last_billed,
             "data_total_gb": data_total,
             "data_remaining_gb": data_remaining,
             "quota_label": "Remaining Data Balance",
-            "quota_unit": "GB",
+            "quota_unit": quota_unit,
             "signal_metric_label": "MCP Live Session",
             "signal_metric_value": "Verified (mcphub.sltdigitallab.lk)",
             "optical_rx_power_dbm": 0.0,
+            "data_buckets": data_buckets,
+            "active_services": active_services,
+            "billing_summary": {
+                "bill_amount_rs": bill_amount,
+                "last_payment_rs": last_payment_amount,
+                "last_billed_date": last_billed,
+                "outstanding_balance_rs": outstanding,
+                "cycles": bill_cycles,
+            },
+            "available_extra_gb": available_extra_gb,
+            "available_vas_bundles": available_vas_bundles,
             "open_tickets_count": len(current_tickets),
             "current_tickets": current_tickets,
             "previous_tickets": previous_tickets,
@@ -730,6 +1016,9 @@ class SLTCustomerAccountGateway:
                 "service_detail": svc,
                 "gb_balance": gb,
                 "last_payment": pay,
+                "bill_history": bill_hist,
+                "extra_gb_packages": extra_gb_raw,
+                "vas_bundles": vas_raw,
                 "fault_list": flt,
             },
         }
