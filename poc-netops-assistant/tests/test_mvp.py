@@ -1797,7 +1797,7 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
     assert "@" in preview["masked_email"]
 
     # 1b. Masking helper preserves visible chars on pre-masked upstream X-strings and formats unmasked cleanly
-    assert gw._mask_contact("samanrox@gmail.com", "EMAIL") == "sa****@gmail.com"
+    assert gw._mask_contact("samanrox@gmail.com", "EMAIL") == "sa****ox@gmail.com"
     assert gw._mask_contact("XXXXXXox@gmail.com", "EMAIL") == "****ox@gmail.com"
     assert gw._mask_contact("077XXXX808", "SMS") == "077***808"
 

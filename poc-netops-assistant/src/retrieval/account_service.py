@@ -316,8 +316,11 @@ class SLTCustomerAccountGateway:
             if "*" in local or re.search(r"[xX]{2,}", local):
                 cleaned_local = re.sub(r"[xX*]{2,}", "****", local)
                 return f"{cleaned_local}@{domain}"
-            prefix = local[:2] if len(local) >= 2 else local[:1]
-            return f"{prefix}****@{domain}"
+            if len(local) >= 5:
+                return f"{local[:2]}****{local[-2:]}@{domain}"
+            if len(local) >= 2:
+                return f"{local[:1]}****{local[-1:]}@{domain}"
+            return f"{local[:1]}****@{domain}"
 
         # If phone/SMS is already masked by upstream (e.g. 077XXXX808 or XXXXXX8808), preserve visible digits
         if "*" in val or re.search(r"[xX]{2,}", val):
