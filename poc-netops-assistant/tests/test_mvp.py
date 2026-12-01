@@ -1866,6 +1866,45 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
     assert len(vas_items) == 2
     assert sorted(b["limit"] for b in vas_items) == [20.0, 30.0]
 
+    # 8. Main package inside usageDetails list must NEVER steal Data Add-On category or wipe out VAS/ExtraGB/Free summaries
+    real_slt_gb = {
+        "package_name": "4G_LTE HBB Anytime 115GB",
+        "my_package_summary": {"limit": "115.0", "used": "115.0", "volume_unit": "GB"},
+        "usageDetails": [
+            {"name": "4G_LTE HBB Anytime 115GB", "limit": "115.0", "used": "115.0", "expiry_date": "15-Dec", "volume_unit": "GB"}
+        ],
+        "vas_data_summary": {"limit": "50.0", "used": "2.2", "volume_unit": "GB"},
+        "extra_gb_data_summary": {"limit": "72.0", "used": "72.0", "volume_unit": "GB"},
+        "free_data_summary": {"limit": "47.0", "used": "47.0", "volume_unit": "GB"},
+    }
+    parsed_real = gw._parse_data_buckets(real_slt_gb, main_pkg_name="4G LTE HBB Anytime 115GB")
+    cats = [b["category"] for b in parsed_real]
+    assert parsed_real[0]["category"] == "Main Package"
+    assert parsed_real[0]["expiry_date"] == "15-Dec"
+    assert "Data Add-On" in cats
+    assert "Extra GB" in cats
+    assert "Free Data" in cats
+
+
+def test_account_status_aware_slow_internet_troubleshooting():
+    manuals_dir = BASE_DIR / "data" / "approved_manuals"
+    agent = SLTMobitelUnifiedAgent(manuals_dir=manuals_dir, enable_embeddings=False)
+
+    # Logged-in Existing Customer (0112456789 has remaining data > 0 GB) asking "my internet is very slow"
+    res = agent.run_agent(
+        user_input="my internet is very slow",
+        user_role="Existing Customer",
+        service_segment="Fibre",
+        account_id="0112456789",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+    )
+    assert res["has_enough_knowledge"] is True
+    assert "0112456789" in res["answer_markdown"]
+    assert "not** caused by quota throttling" in res["answer_markdown"]
+    # Should not redundantly instruct logged-in user to go check quota via MySLT App
+    for kp in res["key_points"]:
+        assert not ("check" in kp.lower() and "quota" in kp.lower() and "myslt" in kp.lower())
+
 
 
 

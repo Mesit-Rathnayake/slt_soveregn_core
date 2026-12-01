@@ -507,9 +507,12 @@ def get_account(
                 detail="Access denied: you may only view your own verified connection account."
             )
 
-    return agent.mcp_server.account_gateway.get_account_profile(
-        account_id, service_segment=service_segment, force_refresh=refresh
-    )
+    try:
+        return agent.mcp_server.account_gateway.get_account_profile(
+            account_id, service_segment=service_segment, force_refresh=refresh
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
 
 
 @app.get("/api/account/{account_id}/usage-raw")

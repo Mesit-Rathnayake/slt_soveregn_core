@@ -1102,7 +1102,8 @@ class SovereignNetOpsRAG:
         aws_secret_access_key: str | None = None,
         kb_secret_override: str | None = None,
         kb_endpoint_override: str | None = None,
-        retrieval_query: str | None = None
+        retrieval_query: str | None = None,
+        customer_context: dict | None = None,
     ) -> dict:
         """
         Queries the KnowledgeBase API (/prod/retrieve) and synthesizes
@@ -1164,7 +1165,11 @@ class SovereignNetOpsRAG:
             active_mode in ("AWS_BEDROCK", "GEMINI_CLOUD")
             and not is_loan_or_ussd_query
         ):
-            prompt = self.llm_gateway.build_kb_qa_prompt(sanitized_query, chunks)
+            prompt = self.llm_gateway.build_kb_qa_prompt(
+                sanitized_query,
+                chunks,
+                customer_context=(customer_context or {}).get("summary_text"),
+            )
             try:
                 llm_res, engine_label = self._invoke_llm(
                     prompt=prompt,
@@ -1214,6 +1219,36 @@ class SovereignNetOpsRAG:
         # Clean, natural fallback synthesis from the retrieved chunks
         top_chunk = chunks[0]
         main_paragraph, bullet_list = self._synthesize_clean_kb_fallback(sanitized_query, chunks)
+
+        # Personalize deterministic troubleshooting fallback when verified logged-in account status is available
+        if customer_context and self._has_any_term(
+            sanitized_query, ("slow", "slower", "speed", "buffering", "lag", "no internet", "disconnect", "not working")
+        ):
+            acc_id = customer_context.get("account_id", "")
+            pkg = customer_context.get("subscribed_package", "your plan")
+            conn_st = customer_context.get("connection_status", "ACTIVE")
+            anytime_rem = float(customer_context.get("anytime_available_gb", 0.0))
+            vas_rem = float(customer_context.get("vas_remaining_gb", 0.0))
+            bullet_list = [
+                b for b in bullet_list
+                if not ("check" in b.lower() and "quota" in b.lower() and "myslt" in b.lower())
+            ]
+            if anytime_rem <= 0:
+                vas_note = (
+                    f" (while **{vas_rem} GB** remains in your app-specific VAS Add-Ons)"
+                    if vas_rem > 0
+                    else ""
+                )
+                acct_prefix = (
+                    f"**Account Check (`{acc_id}` · {pkg}):** Your **base Anytime quota is 0 GB remaining**{vas_note}, "
+                    f"so general browsing outside VAS apps is currently **speed-throttled**. Activating **Extra GB** will restore full speed.\n\n"
+                )
+            else:
+                acct_prefix = (
+                    f"**Account Check (`{acc_id}` · {pkg}):** Your connection is **`{conn_st}`** with "
+                    f"**{anytime_rem} GB** of general data remaining, so slow speed is **not** caused by quota throttling.\n\n"
+                )
+            main_paragraph = acct_prefix + main_paragraph
 
         return {
             "query": sanitized_query,

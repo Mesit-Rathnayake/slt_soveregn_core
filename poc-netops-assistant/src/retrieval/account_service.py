@@ -784,17 +784,21 @@ class SLTCustomerAccountGateway:
             return default
 
     @classmethod
-    def _parse_data_buckets(cls, gb_payload) -> list[dict]:
+    def _parse_data_buckets(cls, gb_payload, main_pkg_name: str = "") -> list[dict]:
         """
         Recursively extracts EVERY individual data usage bucket from SLT's `show_gb_balance` payload:
         Main Package (primary), plus individual Extra GB, Data Add-On / VAS, Bonus Data, and Free Data packs.
         Automatically prefers individual add-on entries (e.g. 30 GB + 20 GB separately) over combined
-        aggregate summaries (e.g. 50 GB total).
+        aggregate summaries (e.g. 50 GB total), while NEVER dropping summaries if individual items aren't returned.
         """
         raw_buckets: list[dict] = []
         seen_keys: set[tuple] = set()
+        norm_main = re.sub(r"[^a-z0-9]+", "", str(main_pkg_name or "").lower())
 
-        def _label_from_key(raw_key: str, from_list: bool = False) -> str:
+        def _label_from_key(raw_key: str, item_name: str = "") -> str:
+            n_norm = re.sub(r"[^a-z0-9]+", "", item_name.lower())
+            if norm_main and n_norm and (n_norm == norm_main or norm_main in n_norm):
+                return "Main Package"
             k = raw_key.lower()
             if any(w in k for w in ("extra", "topup", "top up", "top_up")):
                 return "Extra GB"
@@ -807,8 +811,6 @@ class SLTCustomerAccountGateway:
                 "messenger", "lms", "netflix", "meet", "work", "study", "learn", "social", "tiktok",
                 "whatsapp", "instagram", "facebook", "entertainment", "stream", "video", "7xfun",
             )):
-                return "Data Add-On"
-            if from_list and not any(w in k for w in ("my_package", "main_package", "standard", "base_package", "anytime_main")):
                 return "Data Add-On"
             return "Main Package"
 
@@ -871,7 +873,7 @@ class SLTCustomerAccountGateway:
                 or parent_key.replace("_", " ").title()
                 or "Data Quota"
             ).strip()
-            category = _label_from_key(f"{parent_key} {name}", from_list=from_list)
+            category = _label_from_key(f"{parent_key} {name}", item_name=name)
             expiry = str(d.get("expiry_date") or d.get("expiryDate") or d.get("expire_date") or d.get("validity") or "").strip()
             pct = (
                 cls._safe_float(d.get("percentage"), -1.0)
@@ -931,8 +933,12 @@ class SLTCustomerAccountGateway:
 
         final_buckets: list[dict] = []
         for cat, items in by_cat.items():
-            individuals = [x for x in items if x["_from_list"] or not x["_is_summary"]]
-            if individuals and len(individuals) < len(items):
+            individuals = [x for x in items if x["_from_list"] and not x["_is_summary"]]
+            if cat == "Main Package":
+                # Keep one primary Main Package entry (prefer the detailed entry with expiry date if present)
+                items_sorted = sorted(items, key=lambda x: (bool(x.get("expiry_date")), x["limit"]), reverse=True)
+                kept = [items_sorted[0]]
+            elif len(individuals) >= 1 and len(individuals) < len(items):
                 kept = individuals
             else:
                 kept = items
@@ -1268,6 +1274,14 @@ class SLTCustomerAccountGateway:
         bill_hist = bill_res.get("data") if bill_res.get("ok") else {}
         flt = flt_res.get("data") if flt_res.get("ok") else {}
 
+        # Detect expired server-side MCP session (e.g. after container restart) instead of returning empty data
+        combined_err = f"{svc_res.get('error') or ''} {gb_res.get('error') or ''} {svc_res.get('raw_text') or ''} {gb_res.get('raw_text') or ''}".lower()
+        if (not svc and not gb) and any(w in combined_err for w in ("not authenticated", "authenticate", "unauthorized", "session")):
+            with self._lock:
+                self._live_authenticated.pop(digits, None)
+                self._profile_cache.pop(digits, None)
+            raise PermissionError("Your live MySLT verification session expired. Please click Switch Role and re-verify via OTP.")
+
         acc_num = (
             self._extract_mcp_str(svc, "accountNo", "account_number", "accountNumber")
             or self._extract_mcp_str(auth_data or {}, "account_number", "accountNo")
@@ -1316,7 +1330,7 @@ class SLTCustomerAccountGateway:
             seg, cat = fallback_sub["service_segment"], fallback_sub["service_category"]
 
         # Parse ALL data buckets (Main Package, Bonus, Free Data, Extra GB, VAS Add-ons)
-        data_buckets = self._parse_data_buckets(gb)
+        data_buckets = self._parse_data_buckets(gb, main_pkg_name=pkg_name)
 
         # SLT's show_gb_balance often returns only per-category SUMMARIES (e.g. vas_data_summary = 50 GB).
         # Pull the individually purchased packs (e.g. 30 GB + 20 GB) trying both 11-digit (94...) and 10-digit (0...) formats.
@@ -1549,8 +1563,18 @@ class SLTCustomerAccountGateway:
         if self.is_live_authenticated(digits):
             try:
                 return self._build_live_mcp_profile(digits, force_refresh=force_refresh)
+            except PermissionError:
+                raise
             except Exception:
                 pass
+        elif (
+            digits not in self.SUBSCRIBER_DIRECTORY
+            and self.is_live_mcp_enabled
+            and os.getenv("SLT_ENV", "dev").strip().lower() == "prod"
+        ):
+            raise PermissionError(
+                "Your live MySLT verification session expired after a server update. Please click Switch Role and re-verify via OTP."
+            )
 
         if self.is_live_crm_enabled:
             try:
@@ -1593,6 +1617,49 @@ class SLTCustomerAccountGateway:
         current_balance = float(sub.get("current_balance_rs", 4790.0))
         available_credit = max(0.0, credit_limit - current_balance)
 
+        stub_total = float(sub["data_total_gb"])
+        stub_rem = float(sub["data_remaining_gb"])
+        stub_used = round(max(0.0, stub_total - stub_rem), 2)
+        stub_unit = sub["quota_unit"]
+        stub_buckets = [
+            {
+                "category": "Main Package",
+                "name": sub["subscribed_package"].split("(")[0].strip(),
+                "used": stub_used,
+                "remaining": stub_rem,
+                "limit": stub_total,
+                "unit": stub_unit,
+                "percentage": round((stub_rem / stub_total) * 100, 1) if stub_total > 0 else 0.0,
+                "expiry_date": "2026-12-31",
+                "is_primary": True,
+                "is_summary": False,
+            },
+            {
+                "category": "Bonus Data",
+                "name": "Loyalty Bonus Data",
+                "used": 3.5,
+                "remaining": 16.5,
+                "limit": 20.0,
+                "unit": "GB",
+                "percentage": 82.5,
+                "expiry_date": "2026-12-31",
+                "is_primary": False,
+                "is_summary": False,
+            },
+            {
+                "category": "Data Add-On",
+                "name": "Work & Stream Add-On",
+                "used": 4.2,
+                "remaining": 10.8,
+                "limit": 15.0,
+                "unit": "GB",
+                "percentage": 72.0,
+                "expiry_date": "2026-12-20",
+                "is_primary": False,
+                "is_summary": False,
+            },
+        ]
+
         return {
             "account_id": acc_num,
             "connection_number": digits,
@@ -1616,12 +1683,73 @@ class SLTCustomerAccountGateway:
             "signal_metric_label": sub["signal_metric_label"],
             "signal_metric_value": sub["signal_metric_value"],
             "optical_rx_power_dbm": sub["optical_rx_power_dbm"],
+            "data_buckets": stub_buckets,
             "open_tickets_count": len(current_tickets),
             "current_tickets": current_tickets,
             "previous_tickets": previous_tickets,
             "recent_tickets": acc_tickets[:6],
             "is_mock_data": True,
             "gateway_status": "CONNECTED_STUB_MODE (Awaiting Live CRM Key)"
+        }
+
+    def format_account_context_for_ai(self, identifier: str) -> dict | None:
+        """
+        Builds a structured, verified live account status summary so the AI Assistant
+        can personalize troubleshooting, speed, quota, and billing answers for logged-in Existing Customers.
+        """
+        if not identifier or not str(identifier).strip():
+            return None
+        try:
+            prof = self.get_account_profile(identifier)
+        except Exception:
+            return None
+
+        buckets = prof.get("data_buckets") or []
+        primary = buckets[0] if buckets else {
+            "name": prof.get("subscribed_package", "Main Plan"),
+            "remaining": float(prof.get("data_remaining_gb", 0.0)),
+            "limit": float(prof.get("data_total_gb", 0.0)),
+            "unit": prof.get("quota_unit", "GB"),
+        }
+        secondary = buckets[1:] if len(buckets) > 1 else []
+        extra_gb_rem = sum(float(b["remaining"]) for b in secondary if b.get("category") == "Extra GB")
+        vas_rem = sum(float(b["remaining"]) for b in secondary if b.get("category") == "Data Add-On")
+        free_bonus_rem = sum(float(b["remaining"]) for b in secondary if b.get("category") in ("Free Data", "Bonus Data"))
+
+        base_rem = float(primary.get("remaining", 0.0))
+        base_lim = float(primary.get("limit", 0.0))
+        anytime_available = round(base_rem + extra_gb_rem, 2)
+
+        sec_lines = [
+            f"  - {b['category']} ({b['name']}): {b['remaining']} {b['unit']} remaining of {b['limit']} {b['unit']}"
+            for b in secondary
+        ]
+        bal = float(prof.get("current_balance_rs", 0.0))
+        bal_text = f"Rs. {abs(bal):,.2f} Credit (Paid in Advance)" if bal < 0 else f"Rs. {bal:,.2f}"
+
+        summary_text = (
+            f"- Account ID: {prof.get('account_id')} | Connection: {prof.get('connection_status', 'ACTIVE')}\n"
+            f"- Service Type: {prof.get('service_category', prof.get('service_segment', 'Broadband'))}\n"
+            f"- Subscribed Plan: {prof.get('subscribed_package')}\n"
+            f"- Primary Base Quota: {base_rem} {primary.get('unit', 'GB')} remaining of {base_lim} {primary.get('unit', 'GB')} "
+            f"({'EXHAUSTED — 0 GB left' if base_rem <= 0 else 'AVAILABLE'})\n"
+            + (f"- Secondary Quotas / Add-Ons:\n" + "\n".join(sec_lines) + "\n" if sec_lines else "")
+            + f"- Current Bill / Balance: {bal_text}\n"
+            + f"- Active Open Fault Tickets: {prof.get('open_tickets_count', 0)}"
+        )
+        return {
+            "account_id": prof.get("account_id"),
+            "service_segment": prof.get("service_segment"),
+            "subscribed_package": prof.get("subscribed_package"),
+            "connection_status": prof.get("connection_status", "ACTIVE"),
+            "base_remaining_gb": base_rem,
+            "base_limit_gb": base_lim,
+            "extra_gb_remaining": round(extra_gb_rem, 2),
+            "vas_remaining_gb": round(vas_rem, 2),
+            "free_bonus_remaining_gb": round(free_bonus_rem, 2),
+            "anytime_available_gb": anytime_available,
+            "open_tickets_count": int(prof.get("open_tickets_count", 0)),
+            "summary_text": summary_text,
         }
 
     def get_officer_workloads(self) -> dict:

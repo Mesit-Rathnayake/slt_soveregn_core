@@ -1124,6 +1124,25 @@ class SLTMobitelUnifiedAgent:
                     engine_used = "STRUCTURED_PACKAGE_FILTER"
                     handover_md = ""
                 else:
+                    customer_ctx = None
+                    if (
+                        user_role == "Existing Customer"
+                        and account_id
+                        and str(account_id).strip()
+                        and bool(re.search(
+                            r"\b(?:slow|slower|speed|buffering|lag|internet|connection|connectivity|wifi|wi-fi|router|"
+                            r"disconnect|not\s+working|no\s+internet|throttl|quota|usage|add-?on|extra\s+gb|upgrade)\b",
+                            clean_user_input.lower(),
+                        ))
+                    ):
+                        customer_ctx = self.mcp_server.account_gateway.format_account_context_for_ai(active_account_id)
+                        if customer_ctx:
+                            if customer_ctx.get("anytime_available_gb", 0.0) > 0 and "quota_available" not in active_memory["facts"]:
+                                active_memory["facts"].append("quota_available")
+                            trace_steps.append(
+                                f"Step 2b (Account Context): Injected verified account status for `{customer_ctx.get('account_id')}`."
+                            )
+
                     mcp_tool_used = "slt_query_cloud_kb"
                     trace_steps.append(
                         f"Step 3 (MCP Tool `{mcp_tool_used}`): Queried SLTMobitel CloudFront / API Gateway KnowledgeBase (top_k={top_k})."
@@ -1142,7 +1161,8 @@ class SLTMobitelUnifiedAgent:
                             "aws_access_key_id": aws_access_key_id,
                             "aws_secret_access_key": aws_secret_access_key,
                             "kb_secret_override": kb_secret_override,
-                            "kb_endpoint_override": kb_endpoint_override
+                            "kb_endpoint_override": kb_endpoint_override,
+                            "customer_context": customer_ctx,
                         }
                     )
                     rep = mcp_rep["structuredContent"]

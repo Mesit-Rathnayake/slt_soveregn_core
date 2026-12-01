@@ -326,7 +326,8 @@ class SLTMCPToolServer:
                 aws_access_key_id=args.get("aws_access_key_id"),
                 aws_secret_access_key=args.get("aws_secret_access_key"),
                 kb_secret_override=args.get("kb_secret_override"),
-                kb_endpoint_override=args.get("kb_endpoint_override")
+                kb_endpoint_override=args.get("kb_endpoint_override"),
+                customer_context=args.get("customer_context"),
             )
             return {
                 "isError": False,

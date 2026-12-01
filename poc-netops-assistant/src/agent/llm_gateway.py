@@ -166,11 +166,28 @@ STRICT RULES:
 {sanitized_ticket}
 """
 
-    def build_kb_qa_prompt(self, sanitized_query: str, retrieved_chunks: list[dict]) -> str:
+    def build_kb_qa_prompt(
+        self,
+        sanitized_query: str,
+        retrieved_chunks: list[dict],
+        customer_context: str | None = None,
+    ) -> str:
         context_blocks = []
         for idx, c in enumerate(retrieved_chunks, 1):
             context_blocks.append(f"--- PASSAGE {idx} ---\n{c['content'].strip()}")
         context_str = "\n\n".join(context_blocks) if context_blocks else "No relevant information found."
+
+        account_rule = ""
+        account_section = ""
+        if customer_context and customer_context.strip():
+            account_rule = (
+                "\n7. PERSONALIZE WITH VERIFIED ACCOUNT STATUS: A 'VERIFIED LOGGED-IN CUSTOMER ACCOUNT STATUS' block is provided below. "
+                "When the user reports slow internet, connection issues, router problems, or asks about usage/upgrades, directly use their real account figures! "
+                "NEVER tell them to 'check your remaining data quota via the MySLT App or portal' because you ALREADY have their live quota below: "
+                "(a) If Primary Base Quota is 0 GB and Extra GB is 0 GB (even if VAS Add-Ons still have remaining GB), clearly explain first that their base Anytime quota is 0 GB so general browsing outside VAS apps is speed-throttled and suggest Extra GB, followed by Wi-Fi/router checks from the passages; "
+                "(b) If Primary Base Quota or Extra GB is > 0 GB, confirm their connection is ACTIVE with remaining data (so slow speed is NOT caused by quota throttling) and focus on router/Wi-Fi/signal checks from the passages."
+            )
+            account_section = f"\n=== VERIFIED LOGGED-IN CUSTOMER ACCOUNT STATUS ===\n{customer_context.strip()}\n"
 
         return f"""You are a helpful, direct AI assistant.
 Answer the USER QUESTION clearly, naturally, and concisely using the reference information below. Do not use robotic phrases like "according to the knowledge base", "in our knowledge base", or unsolicited corporate disclaimers.
@@ -178,10 +195,10 @@ Answer the USER QUESTION clearly, naturally, and concisely using the reference i
 STRICT RULES:
 1. Answer ONLY if the reference passages actually contain the information needed to answer the USER QUESTION.
 2. If the user is following up on a troubleshooting session (e.g., reporting that the power socket is fine, the router is on with no connection, internet is slow, or they already restarted it), acknowledge their update and suggest ONLY the next steps that actually appear in the passages that they have not tried yet.
-3. NEVER add facts, prices, USSD codes, LED names, timings, phone numbers or procedures that are not written in the passages.
+3. NEVER add facts, prices, USSD codes, LED names, timings, phone numbers or procedures that are not written in the passages (except the user's own verified account figures when provided below).
 4. If the passages are unrelated to the user's question, set "has_enough_knowledge" to false and set "answer" to: "I don't have enough knowledge to answer that question."
 5. Write in clean, natural, human-friendly English. Do NOT dump raw database text, chunk IDs, or technical metadata.
-6. Respond ONLY with a valid JSON object matching this exact schema:
+6. Respond ONLY with a valid JSON object matching this exact schema:{account_rule}
 {{
   "has_enough_knowledge": true,
   "answer": "A clear, friendly, direct answer to the user's question.",
@@ -191,7 +208,7 @@ STRICT RULES:
   ],
   "follow_up_suggestion": ""
 }}
-
+{account_section}
 === REFERENCE PASSAGES ===
 {context_str}
 
