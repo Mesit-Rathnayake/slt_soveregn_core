@@ -22,6 +22,14 @@ class SLTCustomerAccountGateway:
     MAX_IN_PROGRESS_PER_OFFICER = 2
     ACTIVE_WORKLOAD_STATUSES = {"IN_PROGRESS", "CONTACTED_CUSTOMER"}
 
+    # Authentication & Caching Policy Constants
+    OTP_TTL_SECONDS = 300            # 5 minutes to submit OTP
+    OTP_MAX_ATTEMPTS = 3             # Max wrong OTP attempts before lockout
+    OTP_RESEND_COOLDOWN_SECONDS = 45 # Cooldown between resends on same channel
+    OTP_LOCKOUT_SECONDS = 300        # 5-minute lockout after max failed attempts
+    PROFILE_CACHE_TTL_SECONDS = 120  # 2-minute TTL cache for live account profiles
+    TOOL_CACHE_TTL_SECONDS = 60      # 1-minute TTL cache for live MCP chat lookups
+
     TECHNICAL_OFFICERS = [
         {
             "officer_id": "TO-101",
@@ -156,7 +164,10 @@ class SLTCustomerAccountGateway:
         self.remote_mcp = remote_mcp or SLTMCPRemoteClient(env_path=self.env_path)
         self._lock = threading.RLock()
         self._otp_store: dict[str, dict] = {}
+        self._otp_lockouts: dict[str, float] = {}
         self._live_authenticated: dict[str, dict] = {}
+        self._profile_cache: dict[str, tuple[float, dict]] = {}
+        self._tool_cache: dict[str, tuple[float, dict]] = {}
         self._rr_pointer: int = 0
         self._mock_tickets = [
             {
@@ -362,9 +373,52 @@ class SLTCustomerAccountGateway:
                         return found
         return default
 
+    def get_contact_preview(self, connection_number: str) -> dict:
+        """
+        Returns partially masked SMS mobile number and Email preview so the customer
+        can identify which contact will receive their 6-digit OTP.
+        """
+        digits = self._normalize_connection_number(connection_number)
+        if len(digits) < 9 or len(digits) > 11:
+            raise ValueError("Please enter a valid 9 to 11 digit SLTMobitel connection number.")
+
+        if digits in self.SUBSCRIBER_DIRECTORY:
+            sub = self.SUBSCRIBER_DIRECTORY[digits]
+            return {
+                "connection_number": digits,
+                "masked_mobile": self._mask_contact(sub["mobile"], "SMS"),
+                "masked_email": self._mask_contact(sub["email"], "EMAIL"),
+                "is_live_account": False,
+            }
+
+        # For real MySLT accounts, exact registered contact is returned by SLT once OTP is triggered;
+        # show partially masked connection number & registered MySLT hint upfront.
+        masked_num = self._mask_contact(digits, "SMS")
+        with self._lock:
+            prev_entry = self._otp_store.get(digits) or {}
+            known_sms = prev_entry.get("masked_mobile") or f"Registered mobile ({masked_num})"
+            known_email = prev_entry.get("masked_email") or "Registered MySLT email"
+        return {
+            "connection_number": digits,
+            "masked_mobile": known_sms,
+            "masked_email": known_email,
+            "is_live_account": self.is_live_mcp_enabled,
+        }
+
+    def _check_lockout(self, key: str) -> int:
+        """Returns remaining lockout seconds if locked out, else 0."""
+        now = time.time()
+        with self._lock:
+            until = self._otp_lockouts.get(key, 0.0)
+            if until > now:
+                return int(until - now) + 1
+            self._otp_lockouts.pop(key, None)
+            return 0
+
     def request_otp(self, connection_number: str, channel: str = "SMS") -> dict:
         """
         Initiates OTP authentication for a subscriber connection number.
+        Enforces lockout, resend cooldown, TTL expiry, and attempt limits.
         - Demo directory numbers use the built-in demo OTP flow for safe testing.
         - Real SLT connection numbers route through the live SLTMobitel MCP Hub
           (`validate_customer_and_send_otp`) when configured.
@@ -373,8 +427,25 @@ class SLTCustomerAccountGateway:
         if len(digits) < 9 or len(digits) > 11:
             raise ValueError("Please enter a valid 9 to 11 digit SLTMobitel connection number (e.g. 0112456789 or 0712345678).")
 
+        lock_rem = self._check_lockout(digits)
+        if lock_rem > 0:
+            raise ValueError(
+                f"Too many failed verification attempts. Please wait {lock_rem} seconds before requesting a new OTP."
+            )
+
         ch_raw = str(channel).strip().upper()
         ch = "EMAIL" if ch_raw == "EMAIL" else ("VOICE" if ch_raw == "VOICE" else "SMS")
+        now = time.time()
+
+        # Enforce resend cooldown when re-requesting on the same channel within 45s
+        with self._lock:
+            existing = self._otp_store.get(digits)
+            if existing and existing.get("channel") == ch:
+                sent_at = float(existing.get("sent_at", 0.0))
+                elapsed = now - sent_at
+                if elapsed < self.OTP_RESEND_COOLDOWN_SECONDS:
+                    wait_s = int(self.OTP_RESEND_COOLDOWN_SECONDS - elapsed) + 1
+                    raise ValueError(f"Please wait {wait_s} seconds before resending the OTP.")
 
         # Live SLTMobitel MCP Hub OTP for non-demo real subscriber numbers
         if digits not in self.SUBSCRIBER_DIRECTORY and self.is_live_mcp_enabled:
@@ -387,39 +458,55 @@ class SLTCustomerAccountGateway:
             if mcp_res.get("ok"):
                 data = mcp_res.get("data")
                 raw_text = mcp_res.get("raw_text", "")
-                session_id = str(self._extract_mcp_field(data, "session_id", "sessionId", "otpSessionId") or "").strip()
+                session_id = self._extract_mcp_str(data, "session_id", "sessionId", "otpSessionId")
                 if not session_id and raw_text:
                     m_sid = re.search(r"session[_\s-]*id[\"'=:\s]+([A-Za-z0-9_\-]+)", raw_text, re.IGNORECASE)
                     if m_sid:
                         session_id = m_sid.group(1)
 
-                # Check if SLT explicitly rejected the number in the payload
-                err_msg = str(self._extract_mcp_field(data, "error", "errorMessage") or "").strip()
+                err_msg = self._extract_mcp_str(data, "error", "errorMessage")
                 if not session_id and (err_msg or "not found" in raw_text.lower() or "invalid" in raw_text.lower()):
                     raise ValueError(err_msg or raw_text or "Could not validate this SLTMobitel connection number.")
 
                 if session_id:
-                    masked = str(
-                        self._extract_mcp_field(
-                            data,
-                            "masked_contact",
-                            "maskedContact",
-                            "contact",
-                            "masked_destination",
-                            "email",
-                            "mobile",
-                        )
-                        or self._mask_contact(digits, ch)
+                    masked = self._extract_mcp_str(
+                        data,
+                        "masked_contact",
+                        "maskedContact",
+                        "masked_destination",
+                        "masked_mobile" if ch == "SMS" else "masked_email",
+                        "contact",
+                        "email" if ch == "EMAIL" else "mobile",
                     )
+                    if not masked and raw_text:
+                        m_email = re.search(r"[A-Za-z0-9._*+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw_text)
+                        m_phone = re.search(r"(?:\+?94|0)\d[\d*\s-]{6,12}\d", raw_text)
+                        if ch == "EMAIL" and m_email:
+                            masked = m_email.group(0)
+                        elif m_phone:
+                            masked = m_phone.group(0).strip()
+                    if not masked:
+                        masked = self._mask_contact(digits, ch)
+                    elif "@" in masked and "*" not in masked:
+                        masked = self._mask_contact(masked, "EMAIL")
+                    elif ch == "SMS" and "*" not in masked:
+                        masked = self._mask_contact(masked, "SMS")
+
                     sub_guess = self._lookup_subscriber_record(digits)
+                    expires_at = now + self.OTP_TTL_SECONDS
                     with self._lock:
+                        prev = self._otp_store.get(digits) or {}
                         self._otp_store[digits] = {
                             "mode": "LIVE_MCP",
                             "mcp_session_id": session_id,
                             "channel": ch,
-                            "expires_at": time.time() + 300,
+                            "sent_at": now,
+                            "expires_at": expires_at,
                             "attempts": 0,
+                            "max_attempts": self.OTP_MAX_ATTEMPTS,
                             "service_segment": sub_guess["service_segment"],
+                            "masked_mobile": masked if ch == "SMS" else prev.get("masked_mobile", ""),
+                            "masked_email": masked if ch == "EMAIL" else prev.get("masked_email", ""),
                         }
                     return {
                         "sent": True,
@@ -427,30 +514,38 @@ class SLTCustomerAccountGateway:
                         "connection_number": digits,
                         "channel": ch,
                         "masked_destination": masked,
-                        "expires_in_seconds": 300,
+                        "expires_in_seconds": self.OTP_TTL_SECONDS,
+                        "expires_at": int(expires_at),
+                        "resend_cooldown_seconds": self.OTP_RESEND_COOLDOWN_SECONDS,
+                        "max_attempts": self.OTP_MAX_ATTEMPTS,
+                        "attempts_remaining": self.OTP_MAX_ATTEMPTS,
                         "detected_service_segment": sub_guess["service_segment"],
                         "demo_otp_code": None,
-                        "message": f"A live 6-digit SLTMobitel OTP has been sent via {ch} to {masked}.",
+                        "message": f"A 6-digit verification code has been sent via {ch} to {masked}.",
                     }
             elif os.getenv("SLT_ENV", "dev").strip().lower() == "prod":
-                raise ValueError(f"Live SLTMobitel OTP service unavailable: {mcp_res.get('error', 'Connection error')}")
+                raise ValueError("Verification service is temporarily unavailable. Please try again in a moment.")
 
         sub = self._lookup_subscriber_record(digits)
         otp_code = f"{secrets.randbelow(900000) + 100000}"
-        expires_at = time.time() + 300  # 5 minutes
+        expires_at = now + self.OTP_TTL_SECONDS
+        masked_mobile = self._mask_contact(sub["mobile"], "SMS")
+        masked_email = self._mask_contact(sub["email"], "EMAIL")
+        masked_target = masked_email if ch == "EMAIL" else masked_mobile
 
         with self._lock:
             self._otp_store[digits] = {
                 "mode": "DEMO_STUB",
                 "otp": otp_code,
                 "channel": ch,
+                "sent_at": now,
                 "expires_at": expires_at,
                 "attempts": 0,
+                "max_attempts": self.OTP_MAX_ATTEMPTS,
                 "service_segment": sub["service_segment"],
+                "masked_mobile": masked_mobile,
+                "masked_email": masked_email,
             }
-
-        target_raw = sub["email"] if ch == "EMAIL" else sub["mobile"]
-        masked_target = self._mask_contact(target_raw, ch)
 
         return {
             "sent": True,
@@ -458,33 +553,64 @@ class SLTCustomerAccountGateway:
             "connection_number": digits,
             "channel": ch,
             "masked_destination": masked_target,
-            "expires_in_seconds": 300,
+            "masked_mobile": masked_mobile,
+            "masked_email": masked_email,
+            "expires_in_seconds": self.OTP_TTL_SECONDS,
+            "expires_at": int(expires_at),
+            "resend_cooldown_seconds": self.OTP_RESEND_COOLDOWN_SECONDS,
+            "max_attempts": self.OTP_MAX_ATTEMPTS,
+            "attempts_remaining": self.OTP_MAX_ATTEMPTS,
             "detected_service_segment": sub["service_segment"],
-            # Exposed only while in stub mode so the supervisor/user can verify without live SMS/Email gateway
             "demo_otp_code": None if self.is_live_crm_enabled else otp_code,
             "message": f"A 6-digit OTP has been sent via {ch} to {masked_target}."
         }
 
     def verify_otp(self, connection_number: str, otp_code: str) -> dict:
-        """Verifies the 6-digit OTP (via live MCP Hub or demo stub) and returns the subscriber's profile."""
+        """Verifies the 6-digit OTP with strict attempt limits, lockout, and expiry enforcement."""
         digits = self._normalize_connection_number(connection_number)
+        lock_rem = self._check_lockout(digits)
+        if lock_rem > 0:
+            return {
+                "verified": False,
+                "locked_out": True,
+                "lockout_remaining_seconds": lock_rem,
+                "attempts_remaining": 0,
+                "max_attempts": self.OTP_MAX_ATTEMPTS,
+                "error": f"Account temporarily locked after too many failed OTP attempts. Try again in {lock_rem}s.",
+            }
+
         with self._lock:
             entry = self._otp_store.get(digits)
             if not entry:
                 return {"verified": False, "error": "No active OTP found for this connection number. Please request a new OTP."}
             if time.time() > entry["expires_at"]:
                 self._otp_store.pop(digits, None)
-                return {"verified": False, "error": "OTP has expired. Please request a new OTP."}
+                return {"verified": False, "expired": True, "error": "OTP has expired. Please request a new OTP."}
 
+            max_att = int(entry.get("max_attempts", self.OTP_MAX_ATTEMPTS))
             entry["attempts"] += 1
-            if entry["attempts"] > 5:
-                self._otp_store.pop(digits, None)
-                return {"verified": False, "error": "Too many failed OTP attempts. Please request a new OTP."}
-
+            attempts_left = max(0, max_att - entry["attempts"])
             mode = entry.get("mode", "DEMO_STUB")
+
             if mode == "DEMO_STUB":
                 if not secrets.compare_digest(str(otp_code).strip(), entry["otp"]):
-                    return {"verified": False, "error": "Invalid OTP code. Please check and try again."}
+                    if attempts_left <= 0:
+                        self._otp_store.pop(digits, None)
+                        self._otp_lockouts[digits] = time.time() + self.OTP_LOCKOUT_SECONDS
+                        return {
+                            "verified": False,
+                            "locked_out": True,
+                            "lockout_remaining_seconds": self.OTP_LOCKOUT_SECONDS,
+                            "attempts_remaining": 0,
+                            "max_attempts": max_att,
+                            "error": f"Maximum OTP attempts ({max_att}) exceeded. Locked for {self.OTP_LOCKOUT_SECONDS // 60} minutes.",
+                        }
+                    return {
+                        "verified": False,
+                        "attempts_remaining": attempts_left,
+                        "max_attempts": max_att,
+                        "error": f"Invalid OTP code. {attempts_left} attempt{'s' if attempts_left != 1 else ''} remaining.",
+                    }
                 self._otp_store.pop(digits, None)
                 seg = entry["service_segment"]
             else:
@@ -503,7 +629,7 @@ class SLTCustomerAccountGateway:
             )
             data = mcp_res.get("data")
             raw_text = mcp_res.get("raw_text", "")
-            err_msg = str(self._extract_mcp_field(data, "error", "errorMessage") or "").strip()
+            err_msg = self._extract_mcp_str(data, "error", "errorMessage")
             failed = (
                 not mcp_res.get("ok")
                 or bool(err_msg)
@@ -511,20 +637,35 @@ class SLTCustomerAccountGateway:
                 or ("invalid otp" in raw_text.lower() or "expired" in raw_text.lower() or "failed" in raw_text.lower())
             )
             if failed:
+                if attempts_left <= 0:
+                    with self._lock:
+                        self._otp_store.pop(digits, None)
+                        self._otp_lockouts[digits] = time.time() + self.OTP_LOCKOUT_SECONDS
+                    return {
+                        "verified": False,
+                        "locked_out": True,
+                        "lockout_remaining_seconds": self.OTP_LOCKOUT_SECONDS,
+                        "attempts_remaining": 0,
+                        "max_attempts": max_att,
+                        "error": f"Maximum OTP attempts ({max_att}) exceeded. Please wait {self.OTP_LOCKOUT_SECONDS // 60} minutes and request a new OTP.",
+                    }
                 return {
                     "verified": False,
-                    "error": err_msg or raw_text or "Invalid or expired OTP code. Please try again.",
+                    "attempts_remaining": attempts_left,
+                    "max_attempts": max_att,
+                    "error": f"Invalid or expired OTP code. {attempts_left} attempt{'s' if attempts_left != 1 else ''} remaining.",
                 }
 
             with self._lock:
                 self._otp_store.pop(digits, None)
+                self._otp_lockouts.pop(digits, None)
                 self._live_authenticated[digits] = {
                     "auth_data": data,
                     "raw_text": raw_text,
                     "authenticated_at": time.time(),
                 }
 
-            profile = self._build_live_mcp_profile(digits, auth_data=data)
+            profile = self._build_live_mcp_profile(digits, auth_data=data, force_refresh=True)
             return {
                 "verified": True,
                 "auth_mode": "LIVE_MCP_HUB",
@@ -839,12 +980,21 @@ class SLTCustomerAccountGateway:
         _collect(payload, kind)
         return offers[:24]
 
-    def _build_live_mcp_profile(self, digits: str, auth_data: dict | None = None) -> dict:
+    def _build_live_mcp_profile(
+        self,
+        digits: str,
+        auth_data: dict | None = None,
+        force_refresh: bool = False,
+    ) -> dict:
         """
-        Aggregates full live subscriber profile from SLTMobitel MCP Hub (`mcphub.sltdigitallab.lk`)
-        using `show_service_detail`, `show_gb_balance`, `show_last_payment`, `show_bill_history`,
-        `show_fault_list`, plus available `show_extra_gb_packages` and `show_vas_data_bundle_packages`.
+        Aggregates full live subscriber profile from SLTMobitel MCP Hub with a 120s TTL cache.
         """
+        now = time.time()
+        if not force_refresh:
+            with self._lock:
+                cached = self._profile_cache.get(digits)
+                if cached and (now - cached[0]) < self.PROFILE_CACHE_TTL_SECONDS:
+                    return dict(cached[1])
         svc_res = self.remote_mcp.call_tool("show_service_detail", {"telephone_no": digits}, timeout=15.0)
         gb_res = self.remote_mcp.call_tool("show_gb_balance", {"telephone_no": digits}, timeout=15.0)
         pay_res = self.remote_mcp.call_tool("show_last_payment", {"telephone_no": digits}, timeout=15.0)
@@ -992,8 +1142,8 @@ class SLTCustomerAccountGateway:
             "data_remaining_gb": data_remaining,
             "quota_label": "Remaining Data Balance",
             "quota_unit": quota_unit,
-            "signal_metric_label": "MCP Live Session",
-            "signal_metric_value": "Verified (mcphub.sltdigitallab.lk)",
+            "signal_metric_label": "Account Verification",
+            "signal_metric_value": "Verified via MySLT",
             "optical_rx_power_dbm": 0.0,
             "data_buckets": data_buckets,
             "active_services": active_services,
@@ -1011,18 +1161,11 @@ class SLTCustomerAccountGateway:
             "previous_tickets": previous_tickets,
             "recent_tickets": (current_tickets + previous_tickets)[:6],
             "is_mock_data": False,
-            "gateway_status": "CONNECTED_LIVE_MCP_HUB (mcphub.sltdigitallab.lk)",
-            "live_mcp_raw": {
-                "service_detail": svc,
-                "gb_balance": gb,
-                "last_payment": pay,
-                "bill_history": bill_hist,
-                "extra_gb_packages": extra_gb_raw,
-                "vas_bundles": vas_raw,
-                "fault_list": flt,
-            },
+            "gateway_status": "LIVE_VERIFIED",
+            "cached_at": int(now),
         }
         with self._lock:
+            self._profile_cache[digits] = (now, dict(profile))
             if digits in self._live_authenticated:
                 self._live_authenticated[digits]["profile"] = profile
         return profile
@@ -1090,7 +1233,12 @@ class SLTCustomerAccountGateway:
             "results": {k: (v.get("data") if isinstance(v, dict) else v) for k, v in results.items()},
         }
 
-    def get_account_profile(self, identifier: str = "0112456789", service_segment: str | None = None) -> dict:
+    def get_account_profile(
+        self,
+        identifier: str = "0112456789",
+        service_segment: str | None = None,
+        force_refresh: bool = False,
+    ) -> dict:
         """
         Fetches customer account overview, credit limit, subscribed package, data balance,
         current (active) tickets, and previous (resolved) tickets.
@@ -1100,10 +1248,10 @@ class SLTCustomerAccountGateway:
         digits = self._normalize_connection_number(clean_id)
         acc_num = clean_id if clean_id.startswith("SLT-ACC-") else f"SLT-ACC-{digits}"
 
-        # Live SLTMobitel MCP Hub profile for OTP-verified real customers
+        # Live SLTMobitel MCP Hub profile (with 120s TTL cache) for OTP-verified real customers
         if self.is_live_authenticated(digits):
             try:
-                return self._build_live_mcp_profile(digits)
+                return self._build_live_mcp_profile(digits, force_refresh=force_refresh)
             except Exception:
                 pass
 

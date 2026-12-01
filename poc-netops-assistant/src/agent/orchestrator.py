@@ -989,23 +989,27 @@ class SLTMobitelUnifiedAgent:
                             except Exception:
                                 synth_answer = ""
                         if not synth_answer:
+                            prof = self.mcp_server.account_gateway.get_account_profile(active_account_id)
                             synth_answer = (
-                                f"### Live SLTMobitel Account Data (`{live_mcp_ctx['connection_number']}`)\n\n"
-                                f"Retrieved via `{tools_label}`:\n\n```json\n{live_json_str}\n```"
+                                f"### Your SLTMobitel Account Summary (`{prof['account_id']}`)\n\n"
+                                f"- **Plan:** {prof['subscribed_package']}\n"
+                                f"- **Remaining Data:** {prof['data_remaining_gb']} {prof.get('quota_unit', 'GB')} of {prof['data_total_gb']} {prof.get('quota_unit', 'GB')}\n"
+                                f"- **Current Balance:** Rs. {prof['current_balance_rs']:,.2f} (Billed: {prof['bill_due_date']})\n"
+                                f"- **Open Tickets:** {prof['open_tickets_count']}"
                             )
-                        headline = f"Live Account Telemetry ({live_mcp_ctx['connection_number']})"
+                        headline = f"Account Summary ({live_mcp_ctx['connection_number']})"
                         answer_md = synth_answer
-                        key_points = [f"Source: Live SLTMobitel MCP Hub ({tools_label})"]
+                        key_points = []
                         has_knowledge = True
                         severity = "KB_HIGH"
                         confidence = "HIGH"
                         esc_req = False
                         esc_target = "MySLT Self-Care"
-                        citations = [f"SLTMobitel Live MCP Hub ({tools_label})"]
+                        citations = ["SLTMobitel MySLT Account Service"]
                         chunks = [{
-                            "text": live_json_str,
-                            "title": f"SLT Live MCP Hub ({tools_label})",
-                            "source": "https://mcphub.sltdigitallab.lk",
+                            "text": synth_answer,
+                            "title": "SLTMobitel Account Summary",
+                            "source": "myslt_live_account",
                         }]
                         engine_used = f"LIVE_MCP_HUB+{inference_engine}"
                         handover_md = ""

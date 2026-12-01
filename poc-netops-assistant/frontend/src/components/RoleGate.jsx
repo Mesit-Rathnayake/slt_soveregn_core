@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   UserCheck,
   UserPlus,
@@ -12,7 +12,15 @@ import {
   AlertTriangle,
   ShieldCheck,
   RefreshCw,
+  Clock,
 } from 'lucide-react';
+
+function formatMMSS(totalSeconds) {
+  const s = Math.max(0, Number(totalSeconds) || 0);
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export default function RoleGate({ onSelectRole }) {
   // 'landing' | 'existing-verify'
@@ -24,8 +32,24 @@ export default function RoleGate({ onSelectRole }) {
   const [otpStep, setOtpStep] = useState('channel'); // 'channel' | 'otp'
   const [otpCode, setOtpCode] = useState('');
   const [otpMeta, setOtpMeta] = useState(null);
+  const [contactPreview, setContactPreview] = useState(null);
+  const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [attemptsLeft, setAttemptsLeft] = useState(3);
+  const [maxAttempts, setMaxAttempts] = useState(3);
+  const [isLockedOut, setIsLockedOut] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+
+  // Live 1-second tick for OTP submit timer & resend cooldown
+  useEffect(() => {
+    if (otpSecondsLeft <= 0 && resendCooldown <= 0) return;
+    const id = setInterval(() => {
+      setOtpSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [otpSecondsLeft > 0, resendCooldown > 0]);
 
   // Technical Officer OTP Sign-In State
   const [officerStaffId, setOfficerStaffId] = useState('');
@@ -36,18 +60,33 @@ export default function RoleGate({ onSelectRole }) {
   const [officerLoading, setOfficerLoading] = useState(false);
   const [officerError, setOfficerError] = useState('');
 
-  const handleProceedToVerify = (e) => {
+  const handleProceedToVerify = async (e) => {
     e.preventDefault();
     const cleaned = connectionNumber.replace(/\D/g, '');
-    if (cleaned.length < 9 || cleaned.length > 15) {
-      setAuthError('Please enter a valid registered connection number (e.g. 0112456789).');
+    if (cleaned.length < 9 || cleaned.length > 11) {
+      setAuthError('Please enter a valid 9 to 11 digit registered connection number (e.g. 0112456789).');
       return;
     }
     setAuthError('');
     setOtpStep('channel');
     setOtpCode('');
     setOtpMeta(null);
+    setOtpSecondsLeft(0);
+    setResendCooldown(0);
+    setAttemptsLeft(3);
+    setMaxAttempts(3);
+    setIsLockedOut(false);
+    setContactPreview(null);
     setPageView('existing-verify');
+    try {
+      const resp = await fetch(`/api/auth/contact-preview/${encodeURIComponent(cleaned)}`);
+      if (resp.ok) {
+        const preview = await resp.json();
+        setContactPreview(preview);
+      }
+    } catch {
+      // Non-blocking preview fetch
+    }
   };
 
   const handleRequestOtp = async (e) => {
@@ -67,6 +106,20 @@ export default function RoleGate({ onSelectRole }) {
       if (!resp.ok) throw new Error(data.detail || 'Could not send OTP.');
       setOtpMeta(data);
       setOtpCode(data.demo_otp_code || '');
+      setOtpSecondsLeft(Number(data.expires_in_seconds || 300));
+      setResendCooldown(Number(data.resend_cooldown_seconds || 45));
+      setAttemptsLeft(Number(data.attempts_remaining ?? data.max_attempts ?? 3));
+      setMaxAttempts(Number(data.max_attempts || 3));
+      setIsLockedOut(false);
+      setContactPreview((prev) => ({
+        ...(prev || {}),
+        masked_mobile:
+          data.masked_mobile ||
+          (data.channel === 'SMS' ? data.masked_destination : prev?.masked_mobile),
+        masked_email:
+          data.masked_email ||
+          (data.channel === 'EMAIL' ? data.masked_destination : prev?.masked_email),
+      }));
       setOtpStep('otp');
     } catch (err) {
       setAuthError(err.message);
@@ -77,6 +130,14 @@ export default function RoleGate({ onSelectRole }) {
 
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
+    if (otpSecondsLeft <= 0) {
+      setAuthError('This OTP has expired. Please click Resend OTP to receive a new code.');
+      return;
+    }
+    if (isLockedOut) {
+      setAuthError('Too many failed attempts. Please wait before requesting a new OTP.');
+      return;
+    }
     setAuthError('');
     setAuthLoading(true);
     try {
@@ -89,7 +150,17 @@ export default function RoleGate({ onSelectRole }) {
         }),
       });
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || 'OTP verification failed.');
+      if (!resp.ok) {
+        const remHdr = resp.headers.get('X-OTP-Attempts-Remaining');
+        const maxHdr = resp.headers.get('X-OTP-Max-Attempts');
+        const lockedHdr = resp.headers.get('X-OTP-Locked-Out');
+        const expHdr = resp.headers.get('X-OTP-Expired');
+        if (remHdr !== null) setAttemptsLeft(Math.max(0, Number(remHdr)));
+        if (maxHdr !== null) setMaxAttempts(Number(maxHdr) || 3);
+        if (lockedHdr === 'true') setIsLockedOut(true);
+        if (expHdr === 'true') setOtpSecondsLeft(0);
+        throw new Error(data.detail || 'OTP verification failed.');
+      }
       onSelectRole(
         'Existing Customer',
         data.connection_number,
@@ -274,7 +345,11 @@ export default function RoleGate({ onSelectRole }) {
                     </div>
                     <div className="verify-channel-info">
                       <strong>Verify via Phone Number (SMS)</strong>
-                      <span>Send a 6-digit OTP to your registered mobile number</span>
+                      <span>
+                        {contactPreview?.masked_mobile
+                          ? <>Send 6-digit OTP to <code>{contactPreview.masked_mobile}</code></>
+                          : 'Send a 6-digit OTP to your registered mobile number'}
+                      </span>
                     </div>
                     {otpChannel === 'SMS' && <CheckCircle2 size={18} className="verify-check-icon" />}
                   </button>
@@ -289,7 +364,11 @@ export default function RoleGate({ onSelectRole }) {
                     </div>
                     <div className="verify-channel-info">
                       <strong>Verify via Email Address</strong>
-                      <span>Send a 6-digit OTP to your registered email address</span>
+                      <span>
+                        {contactPreview?.masked_email
+                          ? <>Send 6-digit OTP to <code>{contactPreview.masked_email}</code></>
+                          : 'Send a 6-digit OTP to your registered email address'}
+                      </span>
                     </div>
                     {otpChannel === 'EMAIL' && <CheckCircle2 size={18} className="verify-check-icon" />}
                   </button>
@@ -303,12 +382,51 @@ export default function RoleGate({ onSelectRole }) {
               <form onSubmit={handleVerifyOtp} className="verify-step-body">
                 <div className="alert-banner success" style={{ display: 'block', fontSize: '0.83rem' }}>
                   OTP sent via <strong>{otpMeta?.channel}</strong> to{' '}
-                  <code>{otpMeta?.masked_destination}</code>.
+                  <strong><code>{otpMeta?.masked_destination}</code></strong>.
                   {otpMeta?.demo_otp_code && (
                     <div style={{ marginTop: 4 }}>
                       Demo Verification Code: <strong><code>{otpMeta.demo_otp_code}</code></strong>
                     </div>
                   )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    flexWrap: 'wrap',
+                    padding: '0.5rem 0.75rem',
+                    borderRadius: '8px',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    fontSize: '0.78rem',
+                    fontFamily: 'var(--font-mono, monospace)',
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.35rem',
+                      color: otpSecondsLeft <= 30 ? '#dc2626' : '#0e2a47',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <Clock size={13} />
+                    {otpSecondsLeft > 0
+                      ? `Expires in ${formatMMSS(otpSecondsLeft)}`
+                      : 'OTP Expired'}
+                  </span>
+                  <span
+                    style={{
+                      color: attemptsLeft <= 1 ? '#dc2626' : '#475569',
+                      fontWeight: 700,
+                    }}
+                  >
+                    Attempts left: {attemptsLeft} / {maxAttempts}
+                  </span>
                 </div>
 
                 <div className="account-input-group" style={{ marginBottom: 0 }}>
@@ -325,13 +443,25 @@ export default function RoleGate({ onSelectRole }) {
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value)}
                     placeholder="• • • • • •"
+                    disabled={otpSecondsLeft <= 0 || isLockedOut}
                     autoFocus
                     required
                   />
                 </div>
 
-                <button type="submit" className="btn btn-green verify-submit-btn" disabled={authLoading}>
-                  {authLoading ? 'Verifying...' : 'Verify & Sign In'} <ArrowRight size={15} />
+                <button
+                  type="submit"
+                  className="btn btn-green verify-submit-btn"
+                  disabled={authLoading || otpSecondsLeft <= 0 || isLockedOut}
+                >
+                  {authLoading
+                    ? 'Verifying...'
+                    : isLockedOut
+                    ? 'Temporarily Locked'
+                    : otpSecondsLeft <= 0
+                    ? 'OTP Expired'
+                    : 'Verify & Sign In'}{' '}
+                  <ArrowRight size={15} />
                 </button>
 
                 <div className="verify-otp-footer">
@@ -348,10 +478,11 @@ export default function RoleGate({ onSelectRole }) {
                   <button
                     type="button"
                     className="verify-text-action"
-                    disabled={authLoading}
+                    disabled={authLoading || resendCooldown > 0 || isLockedOut}
                     onClick={() => handleRequestOtp()}
                   >
-                    <RefreshCw size={13} /> Resend OTP
+                    <RefreshCw size={13} />{' '}
+                    {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
                   </button>
                 </div>
               </form>

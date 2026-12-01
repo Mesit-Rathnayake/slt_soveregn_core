@@ -1784,6 +1784,51 @@ def test_remote_mcp_hub_otp_and_live_account_flow():
         assert ctx["results"]["bill_history"]["cycles"][0]["billValue"] == 3250.0
 
 
+def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
+    import pytest
+    from retrieval.account_service import SLTCustomerAccountGateway
+
+    gw = SLTCustomerAccountGateway()
+
+    # 1. Contact preview returns partially masked mobile & email
+    preview = gw.get_contact_preview("0112456789")
+    assert "***" in preview["masked_mobile"]
+    assert "***" in preview["masked_email"]
+    assert "@" in preview["masked_email"]
+
+    # 2. Request OTP returns timer, cooldown, and max attempts
+    sent = gw.request_otp("0112456789", "SMS")
+    assert sent["expires_in_seconds"] == gw.OTP_TTL_SECONDS
+    assert sent["resend_cooldown_seconds"] == gw.OTP_RESEND_COOLDOWN_SECONDS
+    assert sent["max_attempts"] == gw.OTP_MAX_ATTEMPTS
+    assert sent["attempts_remaining"] == gw.OTP_MAX_ATTEMPTS
+
+    # 3. Immediate same-channel resend is blocked by cooldown
+    with pytest.raises(ValueError) as exc_cd:
+        gw.request_otp("0112456789", "SMS")
+    assert "wait" in str(exc_cd.value).lower()
+
+    # 4. Wrong OTP decrements attempts and locks out after max attempts
+    r1 = gw.verify_otp("0112456789", "000000")
+    assert r1["verified"] is False
+    assert r1["attempts_remaining"] == 2
+
+    r2 = gw.verify_otp("0112456789", "000001")
+    assert r2["verified"] is False
+    assert r2["attempts_remaining"] == 1
+
+    r3 = gw.verify_otp("0112456789", "000002")
+    assert r3["verified"] is False
+    assert r3.get("locked_out") is True
+    assert r3["attempts_remaining"] == 0
+
+    # 5. Locked-out number cannot immediately request a new OTP
+    with pytest.raises(ValueError) as exc_lock:
+        gw.request_otp("0112456789", "EMAIL")
+    assert "too many failed" in str(exc_lock.value).lower()
+
+
+
 
 
 

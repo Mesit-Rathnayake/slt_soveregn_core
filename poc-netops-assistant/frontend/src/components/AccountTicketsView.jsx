@@ -14,9 +14,6 @@ import {
   Database,
   Receipt,
   Layers,
-  Code2,
-  ChevronDown,
-  ChevronUp,
   RefreshCw,
 } from 'lucide-react';
 import MarkdownText from './MarkdownText.jsx';
@@ -113,14 +110,14 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const [lookupResult, setLookupResult] = useState(null);
   const [selectedTicket, setSelectedTicket] = useState(null);
   const [addonTab, setAddonTab] = useState('extra_gb'); // 'extra_gb' | 'vas'
-  const [showRawTelemetry, setShowRawTelemetry] = useState(false);
 
-  const loadProfile = async () => {
+  const loadProfile = async (forceRefresh = false) => {
     setLoadingProfile(true);
     setError('');
     try {
+      const qs = forceRefresh ? '?refresh=true' : '';
       const resp = await fetch(
-        `/api/account/${encodeURIComponent(accountNumber || '0112456789')}`,
+        `/api/account/${encodeURIComponent(accountNumber || '0112456789')}${qs}`,
         { headers: authHeaders() }
       );
       if (!resp.ok) {
@@ -290,8 +287,8 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
         <button
           type="button"
           className="subtab"
-          onClick={loadProfile}
-          title="Refresh live account telemetry"
+          onClick={() => loadProfile(true)}
+          title="Refresh latest account details"
         >
           <RefreshCw size={14} /> Refresh
         </button>
@@ -348,7 +345,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
             <div className="stat-sub" style={{ color: '#00a859', fontWeight: 600 }}>
               {profile.is_mock_data
                 ? `Available Credit: Rs. ${Number(profile.available_credit_rs || 0).toLocaleString()}`
-                : `Gateway: Live MySLT MCP Hub`}
+                : 'Verified MySLT Account'}
             </div>
           </div>
         </div>
@@ -628,53 +625,6 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                 )}
               </div>
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Collapsible Live MCP Hub Telemetry Inspector */}
-      {subTab === 'overview' && profile && profile.live_mcp_raw && (
-        <div className="panel-card" style={{ padding: '0.85rem 1.15rem' }}>
-          <button
-            type="button"
-            onClick={() => setShowRawTelemetry((v) => !v)}
-            style={{
-              width: '100%',
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              cursor: 'pointer',
-              color: '#0e2a47',
-              fontWeight: 700,
-              fontSize: '0.86rem',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Code2 size={16} color="#0056a4" />
-              Live MCP Hub Raw Telemetry Inspector ({Object.keys(profile.live_mcp_raw).length} sources)
-            </span>
-            {showRawTelemetry ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-          {showRawTelemetry && (
-            <pre
-              style={{
-                marginTop: '0.8rem',
-                padding: '0.85rem',
-                borderRadius: '10px',
-                background: '#0b192c',
-                color: '#e2e8f0',
-                fontSize: '0.75rem',
-                lineHeight: 1.5,
-                maxHeight: '420px',
-                overflow: 'auto',
-                fontFamily: 'var(--font-mono, monospace)',
-              }}
-            >
-              {JSON.stringify(profile.live_mcp_raw, null, 2)}
-            </pre>
           )}
         </div>
       )}

@@ -55,6 +55,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-User-Role"],
+    expose_headers=["X-OTP-Attempts-Remaining", "X-OTP-Max-Attempts", "X-OTP-Locked-Out", "X-OTP-Expired"],
 )
 
 
@@ -232,6 +233,16 @@ def list_roles():
     }
 
 
+@app.get("/api/auth/contact-preview/{connection_number}")
+def auth_contact_preview(connection_number: str, request: Request = None):
+    ip = _client_ip(request)
+    _enforce_rate_limit(f"otp_preview:{ip}", max_requests=20, window_seconds=300)
+    try:
+        return agent.mcp_server.account_gateway.get_contact_preview(connection_number)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/auth/request-otp")
 def auth_request_otp(req: OTPRequestModel, request: Request = None):
     ip = _client_ip(request)
@@ -243,7 +254,9 @@ def auth_request_otp(req: OTPRequestModel, request: Request = None):
             channel=req.channel,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        msg = str(exc)
+        status = 429 if ("wait" in msg.lower() or "locked" in msg.lower()) else 400
+        raise HTTPException(status_code=status, detail=msg)
 
 
 @app.post("/api/auth/verify-otp")
@@ -255,7 +268,17 @@ def auth_verify_otp(req: OTPVerifyModel, request: Request = None):
         otp_code=req.otp_code,
     )
     if not res.get("verified"):
-        raise HTTPException(status_code=401, detail=res.get("error", "OTP verification failed."))
+        err_headers = {}
+        if "attempts_remaining" in res:
+            err_headers["X-OTP-Attempts-Remaining"] = str(res["attempts_remaining"])
+        if "max_attempts" in res:
+            err_headers["X-OTP-Max-Attempts"] = str(res["max_attempts"])
+        if res.get("locked_out"):
+            err_headers["X-OTP-Locked-Out"] = "true"
+        if res.get("expired"):
+            err_headers["X-OTP-Expired"] = "true"
+        status = 429 if res.get("locked_out") else 401
+        raise HTTPException(status_code=status, detail=res.get("error", "OTP verification failed."), headers=err_headers)
 
     access_token = token_manager.issue_token(
         role="Existing Customer",
@@ -462,6 +485,7 @@ def delete_customer_chat(
 def get_account(
     account_id: str,
     service_segment: str | None = None,
+    refresh: bool = False,
     x_user_role: str = Header(default="Existing Customer"),
     authorization: str | None = Header(default=None),
 ):
@@ -483,7 +507,9 @@ def get_account(
                 detail="Access denied: you may only view your own verified connection account."
             )
 
-    return agent.mcp_server.account_gateway.get_account_profile(account_id, service_segment=service_segment)
+    return agent.mcp_server.account_gateway.get_account_profile(
+        account_id, service_segment=service_segment, force_refresh=refresh
+    )
 
 
 @app.post("/api/tickets")
