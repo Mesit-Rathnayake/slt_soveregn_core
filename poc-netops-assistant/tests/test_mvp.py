@@ -1832,6 +1832,22 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
         gw.request_otp("0112456789", "EMAIL")
     assert "too many failed" in str(exc_lock.value).lower()
 
+    # 6. Individual add-ons (30 GB + 20 GB) must NOT be collapsed into a combined 50 GB summary
+    sample_gb = {
+        "my_package_summary": {"limit": "115.0", "used": "50.0", "volume_unit": "GB"},
+        "vas_data_summary": {"limit": "50.0", "used": "10.0", "volume_unit": "GB"},
+        "vas_data": [
+            {"name": "Work & Learn 30GB", "limit": "30.0", "used": "6.0", "volume_unit": "GB", "expiry_date": "2026-12-20"},
+            {"name": "YouTube 20GB", "limit": "20.0", "used": "4.0", "volume_unit": "GB", "expiry_date": "2026-12-25"},
+        ],
+    }
+    buckets = gw._parse_data_buckets(sample_gb)
+    addon_buckets = [b for b in buckets if b["category"] == "Data Add-On"]
+    assert len(addon_buckets) == 2
+    assert sorted(b["limit"] for b in addon_buckets) == [20.0, 30.0]
+    assert buckets[0]["is_primary"] is True
+    assert buckets[0]["limit"] == 115.0
+
 
 
 

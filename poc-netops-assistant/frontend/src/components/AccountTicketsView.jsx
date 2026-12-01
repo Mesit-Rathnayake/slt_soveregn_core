@@ -15,8 +15,63 @@ import {
   Receipt,
   Layers,
   RefreshCw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import MarkdownText from './MarkdownText.jsx';
+
+function getArcColor(pct) {
+  if (pct <= 15) return { stroke: '#ef4444', soft: 'rgba(239, 68, 68, 0.14)', label: 'Low' };
+  if (pct <= 40) return { stroke: '#f59e0b', soft: 'rgba(245, 158, 11, 0.14)', label: 'Moderate' };
+  return { stroke: '#50b848', soft: 'rgba(80, 184, 72, 0.14)', label: 'Healthy' };
+}
+
+function ArcGauge({ pct = 0, size = 196, strokeWidth = 14, valueLabel = '', subLabel = '', compact = false }) {
+  const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+  const r = (size - strokeWidth) / 2;
+  const cx = size / 2;
+  const cy = size / 2;
+  const circumference = 2 * Math.PI * r;
+  const arcFraction = 240 / 360; // 240-degree open arc gauge
+  const arcLength = circumference * arcFraction;
+  const dashOffset = arcLength * (1 - safePct / 100);
+  const { stroke } = getArcColor(safePct);
+
+  return (
+    <div className="arc-gauge-wrap" style={{ width: size, height: compact ? size * 0.88 : size * 0.86 }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="arc-gauge-svg">
+        <g transform={`rotate(150 ${cx} ${cy})`}>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke="rgba(14, 42, 71, 0.09)"
+            strokeWidth={strokeWidth}
+            strokeDasharray={`${arcLength} ${circumference}`}
+            strokeLinecap="round"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            strokeDasharray={`${arcLength} ${circumference}`}
+            strokeDashoffset={dashOffset}
+            strokeLinecap="round"
+            style={{ transition: 'stroke-dashoffset 0.75s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease' }}
+          />
+        </g>
+      </svg>
+      <div className={`arc-gauge-center ${compact ? 'compact' : ''}`}>
+        <div className="arc-gauge-value">{valueLabel}</div>
+        {subLabel && <div className="arc-gauge-sub">{subLabel}</div>}
+      </div>
+    </div>
+  );
+}
 
 const FAULT_CATEGORIES = {
   Fibre: [
@@ -110,6 +165,8 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const [lookupResult, setLookupResult] = useState(null);
   const [selectedTicket, setSelectedTicket] = useState(null);
   const [addonTab, setAddonTab] = useState('extra_gb'); // 'extra_gb' | 'vas'
+  const [pinnedBucketIdx, setPinnedBucketIdx] = useState(null);
+  const [openDrawer, setOpenDrawer] = useState(null); // 'services' | 'billing' | 'addons' | null
 
   const loadProfile = async (forceRefresh = false) => {
     setLoadingProfile(true);
@@ -246,19 +303,36 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
     );
   }
 
+  const dataBuckets = Array.isArray(profile?.data_buckets) ? profile.data_buckets : [];
+  const primaryBucket =
+    dataBuckets.find((b) => b.is_primary) ||
+    dataBuckets[0] || {
+      category: 'Main Package',
+      name:
+        typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
+          ? profile.subscribed_package.split('(')[0].trim()
+          : 'Primary Quota',
+      remaining: Number(profile?.data_remaining_gb || 0),
+      limit: Number(profile?.data_total_gb || 0),
+      used: Math.max(0, Number(profile?.data_total_gb || 0) - Number(profile?.data_remaining_gb || 0)),
+      unit: profile?.quota_unit || 'GB',
+      expiry_date: '',
+    };
+  const secondaryBuckets = dataBuckets.filter((b) => b !== primaryBucket);
   const dataPct =
-    profile && Number(profile.data_total_gb) > 0
-      ? Math.min(100, Math.max(0, Math.round((Number(profile.data_remaining_gb) / Number(profile.data_total_gb)) * 100)))
+    primaryBucket.limit > 0
+      ? Math.min(100, Math.max(0, Math.round((Number(primaryBucket.remaining) / Number(primaryBucket.limit)) * 100)))
       : 0;
+  const primaryTone = getArcColor(dataPct);
   const planTitle =
     typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
       ? profile.subscribed_package.split('(')[0].trim()
       : 'SLTMobitel Active Plan';
-  const dataBuckets = Array.isArray(profile?.data_buckets) ? profile.data_buckets : [];
   const activeServices = Array.isArray(profile?.active_services) ? profile.active_services : [];
   const billCycles = Array.isArray(profile?.billing_summary?.cycles) ? profile.billing_summary.cycles : [];
   const extraGbOffers = Array.isArray(profile?.available_extra_gb) ? profile.available_extra_gb : [];
   const vasOffers = Array.isArray(profile?.available_vas_bundles) ? profile.available_vas_bundles : [];
+  const toggleDrawer = (key) => setOpenDrawer((prev) => (prev === key ? null : key));
 
   return (
     <div>
@@ -294,208 +368,302 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
         </button>
       </div>
 
-      {/* Account Overview Stats */}
+      {/* TIER 1: Hero Primary Quota Glass Card + Account & Billing Summary */}
       {subTab === 'overview' && profile && (
-        <div className="dashboard-grid">
-          <div className="stat-card">
-            <div className="stat-label">Account &amp; Status</div>
-            <div className="stat-value" style={{ fontSize: '1.1rem' }}>
-              {profile.account_id}
+        <section className="quota-hero-glass">
+          <div className="quota-hero-left">
+            <div className="quota-hero-eyebrow">
+              <span className="live-pulse-dot" />
+              <span>Primary Data Quota · {profile.service_segment || serviceSegment}</span>
+              <span
+                className="quota-health-pill"
+                style={{ background: primaryTone.soft, color: primaryTone.stroke }}
+              >
+                {dataPct}% Left · {primaryTone.label}
+              </span>
             </div>
-            <div className="stat-sub">
-              {profile.customer_name} ·{' '}
-              <strong style={{ color: '#00a859' }}>{profile.connection_status}</strong>
+
+            <div className="quota-hero-gauge-row">
+              <ArcGauge
+                pct={dataPct}
+                size={212}
+                strokeWidth={15}
+                valueLabel={`${primaryBucket.remaining} ${primaryBucket.unit}`}
+                subLabel={`of ${primaryBucket.limit} ${primaryBucket.unit}`}
+              />
+
+              <div className="quota-hero-breakdown">
+                <div className="quota-plan-heading">{planTitle}</div>
+                {primaryBucket.expiry_date && (
+                  <div className="quota-expiry-line">Renews / Valid until: <strong>{primaryBucket.expiry_date}</strong></div>
+                )}
+
+                <div className="quota-metric-strip">
+                  <div className="quota-metric-cell">
+                    <span>Remaining</span>
+                    <strong style={{ color: primaryTone.stroke }}>
+                      {primaryBucket.remaining} {primaryBucket.unit}
+                    </strong>
+                  </div>
+                  <div className="quota-metric-cell">
+                    <span>Used</span>
+                    <strong>
+                      {Number(primaryBucket.used || 0).toFixed(1)} {primaryBucket.unit}
+                    </strong>
+                  </div>
+                  <div className="quota-metric-cell">
+                    <span>Total Limit</span>
+                    <strong>
+                      {primaryBucket.limit} {primaryBucket.unit}
+                    </strong>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="stat-card">
-            <div className="stat-label">Subscribed Plan ({profile.service_segment || serviceSegment})</div>
-            <div className="stat-value" style={{ fontSize: '1.1rem' }}>
-              {planTitle}
+          <div className="quota-hero-right">
+            <div className="hero-side-block">
+              <span className="hero-side-label">Account &amp; Subscriber</span>
+              <div className="hero-side-id">{profile.account_id}</div>
+              <div className="hero-side-sub">
+                {profile.customer_name} ·{' '}
+                <strong style={{ color: '#50b848' }}>{profile.connection_status}</strong>
+              </div>
             </div>
-            <div className="stat-sub">
-              {profile.signal_metric_label || 'Optical Rx'}: {profile.signal_metric_value || `${profile.optical_rx_power_dbm} dBm`}
-            </div>
-          </div>
 
-          <div className="stat-card">
-            <div className="stat-label">{profile.quota_label || 'Data Remaining'}</div>
-            <div className="stat-value">
-              {profile.data_remaining_gb} {profile.quota_unit || 'GB'}
-            </div>
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${dataPct}%` }} />
-            </div>
-            <div className="stat-sub">
-              {dataPct}% remaining of {profile.data_total_gb} {profile.quota_unit || 'GB'}
-            </div>
-          </div>
+            <div className="hero-side-divider" />
 
-          <div className="stat-card">
-            <div className="stat-label">Current Bill &amp; Payment</div>
-            <div className="stat-value">
-              Rs. {Number(profile.current_balance_rs || 0).toLocaleString()}
-            </div>
-            <div className="stat-sub">
-              Billed: {profile.bill_due_date}
-              {Number(profile.last_payment_rs) > 0
-                ? ` · Last Payment: Rs. ${Number(profile.last_payment_rs).toLocaleString()}`
-                : ` · Credit Limit: Rs. ${Number(profile.credit_limit_rs || 15000).toLocaleString()}`}
-            </div>
-            <div className="stat-sub" style={{ color: '#00a859', fontWeight: 600 }}>
-              {profile.is_mock_data
-                ? `Available Credit: Rs. ${Number(profile.available_credit_rs || 0).toLocaleString()}`
-                : 'Verified MySLT Account'}
+            <div className="hero-side-block">
+              <span className="hero-side-label">Current Bill &amp; Balance</span>
+              <div className="hero-side-bill">
+                Rs. {Number(profile.current_balance_rs || 0).toLocaleString()}
+              </div>
+              <div className="hero-side-sub">
+                Billed: <strong>{profile.bill_due_date}</strong>
+                {Number(profile.last_payment_rs) > 0
+                  ? ` · Last Paid: Rs. ${Number(profile.last_payment_rs).toLocaleString()}`
+                  : profile.is_mock_data
+                  ? ` · Avail. Credit: Rs. ${Number(profile.available_credit_rs || 0).toLocaleString()}`
+                  : ''}
+              </div>
             </div>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Live Data Buckets: Main, Bonus, Free Data, Extra GB & Active Add-Ons */}
-      {subTab === 'overview' && profile && dataBuckets.length > 0 && (
-        <div className="panel-card">
-          <h3>
-            <Database size={18} /> Data Quotas, Free Data, Bonus &amp; Active Add-Ons ({dataBuckets.length})
-          </h3>
-          <div className="dashboard-grid" style={{ marginBottom: 0 }}>
-            {dataBuckets.map((b, idx) => {
+      {/* TIER 2: Secondary Quotas & Individual Add-Ons (Partially Hidden -> Full Reveal on Hover or Click) */}
+      {subTab === 'overview' && profile && secondaryBuckets.length > 0 && (
+        <section className="quota-secondary-section">
+          <div className="section-mini-header">
+            <h3>
+              <Database size={16} /> Add-Ons, Extra GB &amp; Bonus Quotas ({secondaryBuckets.length})
+            </h3>
+            <span className="section-mini-hint">Hover or click any card to inspect full breakdown</span>
+          </div>
+
+          <div className="quota-peek-grid">
+            {secondaryBuckets.map((b, idx) => {
               const pct = b.limit > 0 ? Math.min(100, Math.max(0, Math.round((b.remaining / b.limit) * 100))) : 0;
+              const tone = getArcColor(pct);
+              const isPinned = pinnedBucketIdx === idx;
               return (
-                <div key={`${b.name}-${idx}`} className="stat-card" style={{ padding: '0.9rem 1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                    <span className="stat-label" style={{ marginBottom: 0 }}>{b.category}</span>
-                    <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>{pct}% left</span>
+                <div
+                  key={`${b.category}-${b.name}-${idx}`}
+                  role="button"
+                  tabIndex={0}
+                  className={`quota-peek-card ${isPinned ? 'expanded' : ''}`}
+                  onClick={() => setPinnedBucketIdx(isPinned ? null : idx)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setPinnedBucketIdx(isPinned ? null : idx);
+                    }
+                  }}
+                >
+                  <div className="quota-peek-summary">
+                    <ArcGauge
+                      pct={pct}
+                      size={66}
+                      strokeWidth={6}
+                      valueLabel={`${pct}%`}
+                      compact
+                    />
+                    <div className="quota-peek-head">
+                      <span className="quota-peek-cat">{b.category}</span>
+                      <div className="quota-peek-name">{b.name}</div>
+                      <div className="quota-peek-short">
+                        <strong style={{ color: tone.stroke }}>{b.remaining} {b.unit}</strong>
+                        <span> / {b.limit} {b.unit}</span>
+                      </div>
+                    </div>
                   </div>
-                  <div style={{ fontWeight: 700, fontSize: '0.96rem', color: '#0e2a47', margin: '0.35rem 0 0.25rem' }}>
-                    {b.name}
+
+                  <div className="quota-peek-reveal">
+                    <div className="quota-peek-stats">
+                      <div>
+                        <span>Used</span>
+                        <strong>{b.used} {b.unit}</strong>
+                      </div>
+                      <div>
+                        <span>Remaining</span>
+                        <strong style={{ color: tone.stroke }}>{b.remaining} {b.unit}</strong>
+                      </div>
+                      <div>
+                        <span>Total</span>
+                        <strong>{b.limit} {b.unit}</strong>
+                      </div>
+                    </div>
+                    <div className="progress-track" style={{ margin: '0.5rem 0 0.35rem' }}>
+                      <div
+                        className="progress-fill"
+                        style={{ width: `${pct}%`, background: tone.stroke }}
+                      />
+                    </div>
+                    {b.expiry_date && (
+                      <div className="quota-peek-expiry">
+                        Valid until: <strong>{b.expiry_date}</strong>
+                      </div>
+                    )}
                   </div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0056a4' }}>
-                    {b.remaining} {b.unit}{' '}
-                    <span style={{ fontSize: '0.78rem', fontWeight: 500, color: '#64748b' }}>
-                      / {b.limit} {b.unit} (Used: {b.used} {b.unit})
-                    </span>
-                  </div>
-                  <div className="progress-track" style={{ margin: '0.45rem 0' }}>
-                    <div className="progress-fill" style={{ width: `${pct}%` }} />
-                  </div>
-                  {b.expiry_date && (
-                    <div className="stat-sub">Valid until: <strong>{b.expiry_date}</strong></div>
-                  )}
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Active Services (Broadband, Voice, PEOTV) */}
-      {subTab === 'overview' && profile && activeServices.length > 0 && (
-        <div className="panel-card">
-          <h3>
-            <Layers size={18} /> Active SLTMobitel Services ({activeServices.length})
-          </h3>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Service Type</th>
-                <th>Plan / Name</th>
-                <th>Service ID</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {activeServices.map((s, idx) => (
-                <tr key={`${s.service_id}-${idx}`}>
-                  <td><strong>{s.type}</strong></td>
-                  <td>{s.name}</td>
-                  <td><code>{s.service_id || '—'}</code></td>
-                  <td><strong style={{ color: '#00a859' }}>{s.status}</strong></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* Billing History (Past 3 Months) */}
-      {subTab === 'overview' && profile && billCycles.length > 0 && (
-        <div className="panel-card">
-          <h3>
-            <Receipt size={18} /> Billing History &amp; Payments (Past {billCycles.length} Cycles)
-          </h3>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Bill Month</th>
-                <th>Bill Value (Rs.)</th>
-                <th>Payments (Rs.)</th>
-                <th>Outstanding (Rs.)</th>
-                <th>Code / Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {billCycles.map((c, idx) => (
-                <tr key={`${c.bill_month}-${idx}`}>
-                  <td><strong>{c.bill_month}</strong></td>
-                  <td>Rs. {Number(c.bill_value || 0).toLocaleString()}</td>
-                  <td style={{ color: '#00a859', fontWeight: 600 }}>Rs. {Number(c.payments || 0).toLocaleString()}</td>
-                  <td>Rs. {Number(c.outstanding || 0).toLocaleString()}</td>
-                  <td><code>{c.bill_code || '—'}</code></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* Available Extra GB & VAS Data Add-On Packs */}
-      {subTab === 'overview' && profile && (extraGbOffers.length > 0 || vasOffers.length > 0) && (
-        <div className="panel-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.85rem' }}>
-            <h3 style={{ margin: 0 }}>
-              <Database size={18} /> Available Extra GB &amp; Data Add-Ons
-            </h3>
-            <div style={{ display: 'flex', gap: '0.4rem' }}>
-              <button
-                type="button"
-                className={`subtab ${addonTab === 'extra_gb' ? 'active' : ''}`}
-                onClick={() => setAddonTab('extra_gb')}
-              >
-                Extra GB ({extraGbOffers.length})
+      {/* TIER 3: Progressive-Disclosure Glass Drawers (Billing History, Services, Available Add-Ons) */}
+      {subTab === 'overview' && profile && (billCycles.length > 0 || activeServices.length > 0 || extraGbOffers.length > 0 || vasOffers.length > 0) && (
+        <div className="glass-drawer-stack">
+          {billCycles.length > 0 && (
+            <div className={`glass-drawer-card ${openDrawer === 'billing' ? 'open' : ''}`}>
+              <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('billing')}>
+                <span className="glass-drawer-title">
+                  <Receipt size={16} /> Billing History &amp; Payments
+                  <span className="glass-count-pill">{billCycles.length} cycles</span>
+                </span>
+                {openDrawer === 'billing' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
               </button>
-              <button
-                type="button"
-                className={`subtab ${addonTab === 'vas' ? 'active' : ''}`}
-                onClick={() => setAddonTab('vas')}
-              >
-                VAS Data Bundles ({vasOffers.length})
-              </button>
+              {openDrawer === 'billing' && (
+                <div className="glass-drawer-body">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Bill Month</th>
+                        <th>Bill Value (Rs.)</th>
+                        <th>Payments (Rs.)</th>
+                        <th>Outstanding (Rs.)</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {billCycles.map((c, idx) => (
+                        <tr key={`${c.bill_month}-${idx}`}>
+                          <td><strong>{c.bill_month}</strong></td>
+                          <td>Rs. {Number(c.bill_value || 0).toLocaleString()}</td>
+                          <td style={{ color: '#50b848', fontWeight: 600 }}>Rs. {Number(c.payments || 0).toLocaleString()}</td>
+                          <td>Rs. {Number(c.outstanding || 0).toLocaleString()}</td>
+                          <td><code>{c.bill_code || '—'}</code></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Category</th>
-                <th>Pack / Volume</th>
-                <th>Price (Rs.)</th>
-                <th>Validity</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(addonTab === 'extra_gb' ? extraGbOffers : vasOffers).map((o, idx) => (
-                <tr key={`${o.package_id}-${idx}`}>
-                  <td>{o.category}</td>
-                  <td>
-                    <strong>{o.name}</strong>
-                    {o.volume_gb ? <span style={{ color: '#64748b' }}> ({o.volume_gb})</span> : null}
-                  </td>
-                  <td><strong>Rs. {Number(o.price_rs || 0).toLocaleString()}</strong></td>
-                  <td>{o.validity || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {activeServices.length > 0 && (
+            <div className={`glass-drawer-card ${openDrawer === 'services' ? 'open' : ''}`}>
+              <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('services')}>
+                <span className="glass-drawer-title">
+                  <Layers size={16} /> Active SLTMobitel Services
+                  <span className="glass-count-pill">{activeServices.length}</span>
+                </span>
+                {openDrawer === 'services' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+              {openDrawer === 'services' && (
+                <div className="glass-drawer-body">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Service Type</th>
+                        <th>Plan / Name</th>
+                        <th>Service ID</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeServices.map((s, idx) => (
+                        <tr key={`${s.service_id}-${idx}`}>
+                          <td><strong>{s.type}</strong></td>
+                          <td>{s.name}</td>
+                          <td><code>{s.service_id || '—'}</code></td>
+                          <td><strong style={{ color: '#50b848' }}>{s.status}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(extraGbOffers.length > 0 || vasOffers.length > 0) && (
+            <div className={`glass-drawer-card ${openDrawer === 'addons' ? 'open' : ''}`}>
+              <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('addons')}>
+                <span className="glass-drawer-title">
+                  <Database size={16} /> Available Extra GB &amp; Data Add-On Packs
+                  <span className="glass-count-pill">{extraGbOffers.length + vasOffers.length}</span>
+                </span>
+                {openDrawer === 'addons' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+              {openDrawer === 'addons' && (
+                <div className="glass-drawer-body">
+                  <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.75rem' }}>
+                    <button
+                      type="button"
+                      className={`subtab ${addonTab === 'extra_gb' ? 'active' : ''}`}
+                      onClick={() => setAddonTab('extra_gb')}
+                    >
+                      Extra GB ({extraGbOffers.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`subtab ${addonTab === 'vas' ? 'active' : ''}`}
+                      onClick={() => setAddonTab('vas')}
+                    >
+                      VAS Data Bundles ({vasOffers.length})
+                    </button>
+                  </div>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Category</th>
+                        <th>Pack / Volume</th>
+                        <th>Price (Rs.)</th>
+                        <th>Validity</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(addonTab === 'extra_gb' ? extraGbOffers : vasOffers).map((o, idx) => (
+                        <tr key={`${o.package_id}-${idx}`}>
+                          <td>{o.category}</td>
+                          <td>
+                            <strong>{o.name}</strong>
+                            {o.volume_gb ? <span style={{ color: '#64748b' }}> ({o.volume_gb})</span> : null}
+                          </td>
+                          <td><strong>Rs. {Number(o.price_rs || 0).toLocaleString()}</strong></td>
+                          <td>{o.validity || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

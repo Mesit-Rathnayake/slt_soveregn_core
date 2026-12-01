@@ -785,10 +785,12 @@ class SLTCustomerAccountGateway:
     @classmethod
     def _parse_data_buckets(cls, gb_payload) -> list[dict]:
         """
-        Recursively extracts EVERY data usage bucket from SLT's `show_gb_balance` payload:
-        Main Package, Standard/Anytime, Free/Bonus/Loyalty Data, Extra GB, and VAS/Data Add-ons.
+        Recursively extracts EVERY individual data usage bucket from SLT's `show_gb_balance` payload:
+        Main Package (primary), plus individual Extra GB, Data Add-On / VAS, Bonus Data, and Free Data packs.
+        Automatically prefers individual add-on entries (e.g. 30 GB + 20 GB separately) over combined
+        aggregate summaries (e.g. 50 GB total).
         """
-        buckets: list[dict] = []
+        raw_buckets: list[dict] = []
         seen_keys: set[tuple] = set()
 
         def _label_from_key(raw_key: str) -> str:
@@ -799,11 +801,20 @@ class SLTCustomerAccountGateway:
                 return "Bonus Data"
             if any(w in k for w in ("free", "happy", "midnight", "promo")):
                 return "Free Data"
-            if any(w in k for w in ("vas", "addon", "add_on", "bundle", "youtube", "zoom", "gaming", "messenger", "lms")):
-                return "Data Add-On / VAS"
+            if any(w in k for w in ("vas", "addon", "add_on", "bundle", "youtube", "zoom", "gaming", "messenger", "lms", "netflix", "meet", "work", "study")):
+                return "Data Add-On"
             return "Main Package"
 
-        def _try_extract_bucket(d: dict, parent_key: str) -> bool:
+        def _is_summary_key(raw_key: str, d: dict) -> bool:
+            k = raw_key.lower()
+            if any(w in k for w in ("summary", "total", "aggregate", "overall")):
+                return True
+            name_val = str(d.get("name") or d.get("package_name") or "").lower()
+            if any(w in name_val for w in ("summary", "total add", "all add", "combined")):
+                return True
+            return False
+
+        def _extract_one(d: dict, parent_key: str, from_list: bool = False) -> dict | None:
             has_metric = any(
                 k in d
                 for k in (
@@ -812,7 +823,7 @@ class SLTCustomerAccountGateway:
                 )
             )
             if not has_metric:
-                return False
+                return None
 
             limit_v = cls._safe_float(
                 d.get("limit") if d.get("limit") is not None else (
@@ -846,7 +857,7 @@ class SLTCustomerAccountGateway:
                 limit_v = round(used_v + rem_v, 2)
 
             if limit_v == 0.0 and used_v == 0.0 and rem_v == 0.0:
-                return False
+                return None
 
             unit = str(d.get("volume_unit") or d.get("unit") or "GB").strip()
             name = str(
@@ -854,6 +865,8 @@ class SLTCustomerAccountGateway:
                 or d.get("package_name")
                 or d.get("packageName")
                 or d.get("service_name")
+                or d.get("addon_name")
+                or d.get("bundle_name")
                 or d.get("description")
                 or d.get("title")
                 or parent_key.replace("_", " ").title()
@@ -866,11 +879,15 @@ class SLTCustomerAccountGateway:
                 if d.get("percentage") is not None
                 else (round((rem_v / limit_v) * 100, 1) if limit_v > 0 else 0.0)
             )
-            sig = (name.lower(), round(limit_v, 2), round(used_v, 2), round(rem_v, 2), expiry)
+            # Some SLT APIs return `percentage` as % remaining, others as % used; normalize from rem/limit when available
+            if limit_v > 0:
+                pct = round((rem_v / limit_v) * 100, 1)
+
+            sig = (category, name.lower(), round(limit_v, 2), round(used_v, 2), round(rem_v, 2), expiry)
             if sig in seen_keys:
-                return True
+                return None
             seen_keys.add(sig)
-            buckets.append({
+            return {
                 "category": category,
                 "name": name,
                 "used": round(used_v, 2),
@@ -879,22 +896,78 @@ class SLTCustomerAccountGateway:
                 "unit": unit,
                 "percentage": max(0.0, min(100.0, round(pct, 1))),
                 "expiry_date": expiry,
-            })
-            return True
+                "_is_summary": (not from_list) and _is_summary_key(parent_key, d),
+                "_from_list": from_list,
+            }
 
-        def _walk(node, parent_key: str = ""):
+        def _walk(node, parent_key: str = "", from_list: bool = False) -> int:
+            added_here = 0
             if isinstance(node, dict):
-                _try_extract_bucket(node, parent_key)
+                # Walk children FIRST so individual add-on items inside lists take priority over parent aggregate totals
+                child_added = 0
                 for k, v in node.items():
                     if isinstance(v, (dict, list)):
-                        _walk(v, k)
+                        child_added += _walk(v, k, from_list=isinstance(v, list))
+                added_here += child_added
+                # Only extract this dict itself if it did NOT already yield individual child buckets
+                if child_added == 0:
+                    b = _extract_one(node, parent_key, from_list=from_list)
+                    if b:
+                        raw_buckets.append(b)
+                        added_here += 1
             elif isinstance(node, list):
                 for item in node:
                     if isinstance(item, (dict, list)):
-                        _walk(item, parent_key)
+                        added_here += _walk(item, parent_key, from_list=True)
+            return added_here
 
-        _walk(gb_payload, "main_package")
-        return buckets
+        _walk(gb_payload, "main_package", from_list=False)
+
+        # Deduplicate aggregate summaries whenever individual items exist in the same category
+        # (e.g., drop a combined 50 GB add-on summary when individual 30 GB + 20 GB add-ons are present)
+        by_cat: dict[str, list[dict]] = {}
+        for b in raw_buckets:
+            by_cat.setdefault(b["category"], []).append(b)
+
+        final_buckets: list[dict] = []
+        for cat, items in by_cat.items():
+            individuals = [x for x in items if x["_from_list"] or not x["_is_summary"]]
+            if individuals and len(individuals) < len(items):
+                kept = individuals
+            else:
+                kept = items
+
+            # Also drop any non-primary aggregate item whose limit equals the exact sum of 2+ other items in the same category
+            if cat != "Main Package" and len(kept) >= 3:
+                filtered = []
+                for idx, cand in enumerate(kept):
+                    others = [o for j, o in enumerate(kept) if j != idx]
+                    other_sum = round(sum(o["limit"] for o in others), 2)
+                    if (not cand["_from_list"]) and abs(cand["limit"] - other_sum) <= 0.15:
+                        continue
+                    filtered.append(cand)
+                kept = filtered or kept
+
+            final_buckets.extend(kept)
+
+        # Order: Main Package first (primary), then Data Add-On, Extra GB, Bonus Data, Free Data
+        cat_order = {"Main Package": 0, "Data Add-On": 1, "Extra GB": 2, "Bonus Data": 3, "Free Data": 4}
+        final_buckets.sort(key=lambda x: (cat_order.get(x["category"], 9), -x["limit"]))
+
+        cleaned: list[dict] = []
+        for idx, b in enumerate(final_buckets):
+            cleaned.append({
+                "category": b["category"],
+                "name": b["name"],
+                "used": b["used"],
+                "remaining": b["remaining"],
+                "limit": b["limit"],
+                "unit": b["unit"],
+                "percentage": b["percentage"],
+                "expiry_date": b["expiry_date"],
+                "is_primary": idx == 0,
+            })
+        return cleaned
 
     @classmethod
     def _parse_active_services(cls, svc_payload) -> list[dict]:
