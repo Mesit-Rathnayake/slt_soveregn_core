@@ -428,6 +428,24 @@ export default function ChatView({
                           </ul>
                         )}
 
+                      {idx === messages.length - 1 &&
+                        !loading &&
+                        Array.isArray(res.suggested_followups) &&
+                        res.suggested_followups.length > 0 && (
+                          <div className="followup-chips">
+                            {res.suggested_followups.map((chip, cIdx) => (
+                              <button
+                                key={`${chip}-${cIdx}`}
+                                type="button"
+                                className="followup-chip"
+                                onClick={() => sendMessage(chip)}
+                              >
+                                {chip}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
                       {res.spoken_response && (
                         <div className="msg-meta" style={{ justifyContent: 'flex-end' }}>
                           <button

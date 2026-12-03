@@ -1432,6 +1432,18 @@ class SLTCustomerAccountGateway:
             else:
                 current_tickets.append(mapped)
 
+        # Also include any tickets logged via the portal / AI Assistant during this session for this subscriber
+        with self._lock:
+            local_matches = [
+                t for t in reversed(self._mock_tickets)
+                if t.get("account_id") in (acc_num, f"SLT-ACC-{digits}", digits)
+            ]
+        for lt in local_matches:
+            if lt["status"] == "RESOLVED":
+                previous_tickets.insert(0, lt)
+            else:
+                current_tickets.insert(0, lt)
+
         profile = {
             "account_id": acc_num,
             "connection_number": digits,
@@ -1908,6 +1920,7 @@ class SLTCustomerAccountGateway:
                 "is_mock_ticket": not self.is_live_crm_enabled
             }
             self._mock_tickets.append(ticket_record)
+            self._profile_cache.pop(digits, None)
 
         restart_label = "Yes (Already restarted)" if router_restarted else "No"
         assignment_line = (

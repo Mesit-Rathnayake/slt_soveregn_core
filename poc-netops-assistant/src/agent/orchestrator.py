@@ -341,6 +341,7 @@ class SLTMobitelUnifiedAgent:
             "active_entity": (previous_memory or {}).get("active_entity", ""),
             "route": (previous_memory or {}).get("route", ""),
             "facts": list((previous_memory or {}).get("facts", []))[-8:],
+            "ticket_intake": dict((previous_memory or {}).get("ticket_intake") or {}),
         }
         text = user_input.lower()
         if any(re.search(pat, text) for pat in SovereignNetOpsRAG.OUT_OF_DOMAIN_PATTERNS):
@@ -563,6 +564,327 @@ class SLTMobitelUnifiedAgent:
             "resolved": "router troubleshooting issue resolved",
         }.get(stage)
 
+    @classmethod
+    def _is_unresolved_issue_followup(cls, text: str, has_prior_troubleshooting: bool) -> bool:
+        """Detects when a customer reports that KB troubleshooting steps did NOT resolve the issue."""
+        if not has_prior_troubleshooting:
+            return False
+        low = text.lower().strip()
+        if re.search(r"\b(?:solved|fixed|resolved|working\s+now|works\s+now)\b", low):
+            return False
+        unresolved_patterns = (
+            r"\bstill\s+(?:not\s+working|no\s+internet|no\s+connection|slow|very\s+slow|low|down|broken|freezing|disconnecting|dropping|having|the\s+same|persists?|there)\b",
+            r"\b(?:issue|problem|fault)\s+(?:is\s+)?still\s+(?:there|persisting|happening|occurring|not\s+fixed|not\s+solved)\b",
+            r"\b(?:issue|problem)\s+still\s+persists?\b",
+            r"\b(?:nothing|none\s+of\s+(?:that|those|it))\s+worked\b",
+            r"\b(?:didn'?t|did\s+not|doesn'?t|does\s+not)\s+(?:work|fix|solve|help)\b",
+            r"\b(?:tried\s+(?:everything|all|those\s+steps|restarting)|even\s+after\s+restarting)\b.*\b(?:still|not\s+working|slow|no\s+internet|issue|problem)\b",
+        )
+        return any(re.search(pat, low) for pat in unresolved_patterns)
+
+    @classmethod
+    def _infer_service_type(cls, text: str, active_memory: dict, service_segment: str) -> str:
+        low = text.lower()
+        if "peotv" in low or "channel" in low or "set-top" in low or active_memory.get("active_entity") == "peotv":
+            return "PEOTV"
+        if "lte" in low or "4g" in low or active_memory.get("active_entity") == "lte":
+            return "4G LTE"
+        if any(w in low for w in ("copper", "landline", "voice", "dial tone")):
+            return "Copper Voice"
+        if "fibre" in low or "fiber" in low or "gpon" in low or "los" in low:
+            return "Fibre"
+        seg_l = (service_segment or "").lower()
+        if "peo" in seg_l:
+            return "PEOTV"
+        if "broadband" in seg_l or "lte" in seg_l:
+            return "4G LTE"
+        return "Fibre"
+
+    @classmethod
+    def _parse_led_and_fault_category(cls, text: str, base_symptoms: str = "") -> tuple[str, str, str]:
+        low = text.lower()
+        combined = f"{base_symptoms} {text}".lower()
+        affected = "Single Device" if re.search(r"\b(?:one|single|only\s+my)\s+(?:device|phone|laptop|pc)\b", low) else "All Devices (Wi-Fi & Ethernet)"
+
+        if re.search(r"\b(?:los|red)\b", low):
+            return "LOS Red (Solid or Blinking)", "Red LOS / Blinking PON LED", affected
+        if re.search(r"\b(?:pon|gpon)\b.*\bblink", low) or "blinking green" in low:
+            return "PON Blinking Green", "Frequent Disconnections", affected
+        if re.search(r"\b(?:wlan|wi-?fi)\b.*\boff\b", low):
+            return "WLAN / Wi-Fi LED Off", "Wi-Fi / Router Hardware Issue", affected
+        if re.search(r"\bpower\b.*\boff\b", low) or "not turning on" in low:
+            return "Power LED Off / Router Not Turning On", "Wi-Fi / Router Hardware Issue", affected
+        if "peotv" in combined or "channel" in combined or "freezing" in combined:
+            return "Not Applicable (PEOTV / Voice)", "Channel Freezing / Pixelation", "PEOTV Set-Top Box"
+        if "green" in low or "all lights" in low:
+            cat = "Slow Speed / High Latency" if "slow" in combined else "No Internet / Complete Outage"
+            return "All Lights Green", cat, affected
+        cat = "Slow Speed / High Latency" if "slow" in combined else "General Connectivity Fault"
+        return text.strip()[:80] or "Customer Reported LED State", cat, affected
+
+    def _run_conversational_ticket_intake(
+        self,
+        raw_user_input: str,
+        clean_user_input: str,
+        active_memory: dict,
+        conversation_history: list[dict] | None,
+        user_role: str,
+        service_segment: str,
+        active_account_id: str,
+        trace_steps: list[str],
+    ) -> dict | None:
+        """
+        Multi-turn conversational fault ticket intake state machine:
+        - Triggered when KB troubleshooting fails to resolve the user's issue.
+        - Collects confirmation -> Router LED & device scope -> Callback number & preferred visit slot -> Logs ticket.
+        """
+        intake = dict(active_memory.get("ticket_intake") or {})
+        stage = intake.get("stage", "")
+        low = clean_user_input.lower().strip()
+
+        # Check if prior turn was an active troubleshooting conversation
+        prior_was_troubleshooting = bool(conversation_history) and (
+            active_memory.get("active_topic") == "router_troubleshooting"
+            or any(
+                any(w in (t.get("user_input", "") + " " + t.get("agent_response", {}).get("answer_markdown", "")).lower()
+                    for w in ("router", "internet", "wifi", "wi-fi", "slow", "gpon", "wlan", "peotv", "connection"))
+                for t in (conversation_history or [])[-3:]
+            )
+        )
+
+        # Allow clean cancellation or topic switch if intake is currently active
+        if stage:
+            if re.search(r"^(?:no|nope|not\s+now|not\s+right\s+now|cancel|stop|never\s*mind|skip)\b", low) or re.search(
+                r"\b(?:cancel|don'?t\s+log|do\s+not\s+log|working\s+now|fixed\s+now|solved\s+now)\b", low
+            ):
+                active_memory["ticket_intake"] = {}
+                return {
+                    "headline": "Fault Ticket Request Cancelled",
+                    "answer_md": "No problem — I haven't opened a fault ticket. Let me know anytime if the issue comes back or if you have another question!",
+                    "key_points": [],
+                    "mcp_tool": "slt_ticket_intake_cancelled",
+                    "engine": "AGENTIC_FAULT_INTAKE",
+                    "citations": ["SLTMobitel Customer Support Assistant"],
+                    "followups": [],
+                }
+            # If user switches to an explicit package filter or unrelated USSD/loan query, exit intake cleanly
+            if self._parse_package_filter_query(clean_user_input, active_memory.get("active_entity")) or re.search(
+                r"\b(?:packages?|plans?|#247#|#170#|esim|mcash|roaming)\b", low
+            ):
+                active_memory["ticket_intake"] = {}
+                return None
+
+        # ENTRY TRIGGER: Customer says issue still persists after KB instructions
+        if not stage:
+            if not self._is_unresolved_issue_followup(clean_user_input, prior_was_troubleshooting):
+                return None
+
+            if user_role == "New Customer":
+                return {
+                    "headline": "SLTMobitel Account Required",
+                    "answer_md": (
+                        "I'm sorry the issue is still occurring. Logging a fault ticket requires a verified **Existing Customer** "
+                        "account. Please switch your role to **Existing Customer** (verify via OTP) so I can lodge a ticket for your line, "
+                        "or call **1212** for immediate assistance."
+                    ),
+                    "key_points": [
+                        "Switch to **Existing Customer** to log and track fault tickets directly in chat.",
+                        "24/7 Support Hotline: **1212** (Fixed / Fibre / Broadband / PEOTV) · **1717** (Mobile).",
+                    ],
+                    "mcp_tool": "slt_create_fault_ticket (blocked_by_rbac)",
+                    "engine": "RBAC_ACCESS_CONTROL",
+                    "citations": ["SLTMobitel Customer Care Policy (RBAC Authorization)"],
+                    "followups": [],
+                }
+
+            prior_msgs = [t.get("user_input", "") for t in (conversation_history or [])[-4:] if t.get("user_input")]
+            combined_symptoms = " | ".join(prior_msgs + [clean_user_input])[-360:]
+            svc_type = self._infer_service_type(combined_symptoms, active_memory, service_segment)
+            restarted = "router_restarted" in active_memory.get("facts", []) or bool(
+                re.search(r"\b(?:restart|reboot)", combined_symptoms.lower())
+            )
+            active_memory["ticket_intake"] = {
+                "stage": "await_confirm",
+                "service_type": svc_type,
+                "symptoms": combined_symptoms,
+                "router_restarted": restarted,
+            }
+            trace_steps.append(f"Step 3 (Agentic Fault Escalation): Offered conversational fault ticket intake for `{svc_type}`.")
+            return {
+                "headline": "Escalate to Fault Ticket?",
+                "answer_md": (
+                    f"Since your **{svc_type}** issue is still unresolved after trying the troubleshooting steps, "
+                    f"I can **generate an official SLTMobitel fault ticket** right here and assign a Technical Officer to check your line.\n\n"
+                    f"Would you like me to ask two quick diagnostic questions and log the fault ticket for you now?"
+                ),
+                "key_points": [
+                    f"**Detected Service:** {svc_type}",
+                    f"**Troubleshooting Tried:** {'Router restart & checks completed' if restarted else 'Initial KB checks completed'}",
+                ],
+                "mcp_tool": "slt_ticket_intake_offer",
+                "engine": "AGENTIC_FAULT_INTAKE",
+                "citations": ["SLTMobitel Customer Service Management System (CSM)"],
+                "followups": ["Yes, log a fault ticket", "No, not right now"],
+            }
+
+        # STAGE 1: Customer confirms -> Ask Follow-Up #1 (Router LED status & affected devices)
+        if stage == "await_confirm":
+            confirmed = bool(re.search(r"\b(?:yes|yeah|yep|sure|ok|okay|please|go\s+ahead|proceed|log|open|create|do\s+it)\b", low))
+            has_led_already = bool(re.search(r"\b(?:los|red|blinking|green|wlan|power\s+off)\b", low))
+            if not confirmed and not has_led_already:
+                # Gently re-prompt confirmation or allow them to answer Yes/No
+                return {
+                    "headline": "Confirm Fault Ticket",
+                    "answer_md": "Please reply **Yes** if you'd like me to proceed with logging a fault ticket, or **No** to cancel.",
+                    "key_points": [],
+                    "mcp_tool": "slt_ticket_intake_confirm",
+                    "engine": "AGENTIC_FAULT_INTAKE",
+                    "citations": ["SLTMobitel Customer Service Management System (CSM)"],
+                    "followups": ["Yes, log a fault ticket", "No, not right now"],
+                }
+
+            if has_led_already and not confirmed:
+                # They jumped straight to giving LED info! Advance directly to await_contact
+                stage = "await_led"
+            else:
+                intake["stage"] = "await_led"
+                active_memory["ticket_intake"] = intake
+                svc_type = intake.get("service_type", "Fibre")
+                trace_steps.append("Step 3 (Fault Intake 1/2): Requesting router/STB LED status and affected device scope.")
+                return {
+                    "headline": "Fault Ticket — Step 1 of 2 (Diagnostics)",
+                    "answer_md": (
+                        f"Great — let's get your **{svc_type}** fault ticket ready.\n\n"
+                        f"**Question 1 of 2:** What do the indicator lights (`LEDs`) on your router/box look like right now "
+                        f"(e.g., `LOS Red`, `GPON Blinking`, `All Lights Green`, `WLAN Off`), and does this affect **all devices** or just one?"
+                    ),
+                    "key_points": [],
+                    "mcp_tool": "slt_ticket_intake_step1",
+                    "engine": "AGENTIC_FAULT_INTAKE",
+                    "citations": ["SLTMobitel Customer Service Management System (CSM)"],
+                    "followups": [
+                        "LOS Red / Blinking (All devices)",
+                        "GPON Blinking Green (All devices)",
+                        "All Lights Green (Slow / No internet)",
+                        "WLAN / Wi-Fi Light Off",
+                    ],
+                }
+
+        # STAGE 2: Capture LED & scope -> Ask Follow-Up #2 (Callback mobile & preferred visit window)
+        if stage == "await_led":
+            led_status, fault_cat, affected_dev = self._parse_led_and_fault_category(
+                clean_user_input, intake.get("symptoms", "")
+            )
+            intake["led_status"] = led_status
+            intake["fault_category"] = fault_cat
+            intake["affected_devices"] = affected_dev
+            intake["stage"] = "await_contact"
+            active_memory["ticket_intake"] = intake
+
+            reg_phone = "your registered mobile"
+            try:
+                prof = self.mcp_server.account_gateway.get_account_profile(active_account_id)
+                if prof.get("telephone_number"):
+                    reg_phone = prof["telephone_number"]
+            except Exception:
+                pass
+
+            trace_steps.append("Step 3 (Fault Intake 2/2): Requesting callback mobile number and preferred technician visit slot.")
+            return {
+                "headline": "Fault Ticket — Step 2 of 2 (Contact & Visit Slot)",
+                "answer_md": (
+                    f"Noted — **`{led_status}`** ({affected_dev}).\n\n"
+                    f"**Question 2 of 2:** Please share your **best callback mobile number** and **preferred technician visit window** "
+                    f"(Morning `08:00–12:00`, Afternoon `12:00–16:00`, or Anytime `08:00–18:00`), or pick an option below to use `{reg_phone}`:"
+                ),
+                "key_points": [],
+                "mcp_tool": "slt_ticket_intake_step2",
+                "engine": "AGENTIC_FAULT_INTAKE",
+                "citations": ["SLTMobitel Customer Service Management System (CSM)"],
+                "followups": [
+                    "Use registered number · Morning (08:00 - 12:00)",
+                    "Use registered number · Afternoon (12:00 - 16:00)",
+                    "Use registered number · Anytime (08:00 - 18:00)",
+                ],
+            }
+
+        # STAGE 3: Capture callback & visit slot -> Generate Fault Ticket via `slt_create_fault_ticket`
+        if stage == "await_contact":
+            prof = {}
+            try:
+                prof = self.mcp_server.account_gateway.get_account_profile(active_account_id)
+            except Exception:
+                prof = {}
+
+            phone_match = re.search(r"(?:\+?94|0)\d[\d\s-]{7,10}\d", raw_user_input)
+            callback_num = (
+                phone_match.group(0).strip()
+                if phone_match
+                else (prof.get("telephone_number") or "071 234 5678")
+            )
+            if "morning" in low or "8" in low:
+                visit_slot = "Morning (08:00 - 12:00)"
+            elif "afternoon" in low or "12" in low:
+                visit_slot = "Afternoon (12:00 - 16:00)"
+            elif "evening" in low or "16" in low or "4" in low:
+                visit_slot = "Evening (16:00 - 18:00)"
+            else:
+                visit_slot = "Anytime (08:00 - 18:00)"
+
+            svc_type = intake.get("service_type", "Fibre")
+            led_st = intake.get("led_status", "Not Specified")
+            fault_cat = intake.get("fault_category", "General Connectivity Fault")
+            affected_dev = intake.get("affected_devices", "All Devices")
+            restarted = bool(intake.get("router_restarted", False))
+            symptoms = intake.get("symptoms", "Persistent connectivity issue after KB troubleshooting")
+            is_crit = any(w in f"{led_st} {fault_cat} {symptoms}".lower() for w in ("los", "red", "no internet", "outage", "down"))
+            impact = "Critical (Complete Service Outage)" if is_crit else "High (Persistent Degraded Service)"
+
+            rich_desc = (
+                f"Escalated after AI KB troubleshooting. Symptoms: {symptoms}. "
+                f"LED Status: {led_st}. Affected: {affected_dev}."
+            )
+
+            trace_steps.append(f"Step 3 (MCP Tool `slt_create_fault_ticket`): Logging guided conversational fault ticket for `{svc_type}`.")
+            mcp_rep = self.mcp_server.call_tool(
+                "slt_create_fault_ticket",
+                {
+                    "account_number": prof.get("account_id") or active_account_id,
+                    "service_type": svc_type,
+                    "fault_category": fault_cat,
+                    "led_status": led_st,
+                    "router_restarted": restarted,
+                    "affected_devices": affected_dev,
+                    "issue_started": "Today",
+                    "impact_level": impact,
+                    "issue_description": rich_desc,
+                    "contact_name": prof.get("customer_name") or "SLT Subscriber",
+                    "contact_number": callback_num,
+                    "service_address": prof.get("service_address") or "Registered SLTMobitel Premises",
+                    "preferred_visit_slot": visit_slot,
+                },
+            )
+            rep = mcp_rep["structuredContent"]
+            active_memory["ticket_intake"] = {}
+            tid = rep["ticket_id"]
+            return {
+                "headline": f"Fault Ticket Logged ({tid})",
+                "answer_md": rep["summary_markdown"],
+                "key_points": [
+                    f"Ticket Reference: `{tid}`",
+                    f"Assigned Officer: {rep.get('assigned_officer', 'Queued')}",
+                    f"Target SLA: {rep['ticket_details']['target_sla']}",
+                ],
+                "mcp_tool": "slt_create_fault_ticket",
+                "engine": "AGENTIC_FAULT_TICKET_CREATED",
+                "citations": ["SLTMobitel Customer Service Management System (CSM)"],
+                "followups": [f"What is the status of ticket {tid}?"],
+                "severity": "KB_HIGH",
+                "esc_target": f"Ticket {tid}",
+            }
+
+        return None
+
     def run_agent(
         self,
         user_input: str,
@@ -585,9 +907,26 @@ class SLTMobitelUnifiedAgent:
     ) -> dict:
         t0 = time.perf_counter()
         trace_steps = []
+        suggested_followups: list[str] = []
+
+        recovered_memory = session_memory or {}
+        if not recovered_memory and conversation_history:
+            last_mem = (conversation_history[-1].get("agent_response") or {}).get("session_memory")
+            if isinstance(last_mem, dict) and last_mem:
+                recovered_memory = dict(last_mem)
+            else:
+                for turn in conversation_history[-8:]:
+                    recovered_memory = self._update_session_memory(
+                        turn.get("agent_response", {}).get("sanitized_text")
+                        or turn.get("user_input", ""),
+                        recovered_memory,
+                    )
+
+        has_active_ticket_intake = bool((recovered_memory.get("ticket_intake") or {}).get("stage"))
 
         # Handle conversational greetings, capability questions, how-are-you, acknowledgments, thanks, and goodbyes
-        smalltalk_type = self._is_conversational_smalltalk(user_input)
+        # (Skip smalltalk interception when the user is answering an active fault ticket follow-up prompt like 'Yes' or 'Okay')
+        smalltalk_type = None if has_active_ticket_intake else self._is_conversational_smalltalk(user_input)
         if smalltalk_type:
             if smalltalk_type == "THANKS":
                 reply_text = "You're welcome! Let me know if you need anything else."
@@ -663,16 +1002,10 @@ class SLTMobitelUnifiedAgent:
         san_res = mcp_san["structuredContent"]
         clean_user_input = san_res["sanitized_text"]
         redactions = san_res["redactions_applied"]
-        recovered_memory = session_memory or {}
-        if not session_memory and conversation_history:
-            for turn in conversation_history[-8:]:
-                recovered_memory = self._update_session_memory(
-                    turn.get("agent_response", {}).get("sanitized_text")
-                    or turn.get("user_input", ""),
-                    recovered_memory,
-                )
         has_prior_memory = bool(
-            recovered_memory.get("active_topic") or recovered_memory.get("facts")
+            recovered_memory.get("active_topic")
+            or recovered_memory.get("facts")
+            or has_active_ticket_intake
         )
         active_memory = self._update_session_memory(clean_user_input, recovered_memory)
         troubleshooting_stage = self._troubleshooting_stage(clean_user_input, active_memory)
@@ -823,7 +1156,37 @@ class SLTMobitelUnifiedAgent:
             )) and not any(w in clean_user_input.lower() for w in ("how do i", "how to", "ussd", "code"))
             active_account_id = (account_id or "").strip() or "SLT-ACC-0112456789"
 
-            if is_fault_ticketing:
+            # Agentic Multi-Turn Fault Ticket Escalation (triggered after unresolved KB troubleshooting)
+            intake_step = self._run_conversational_ticket_intake(
+                raw_user_input=user_input,
+                clean_user_input=clean_user_input,
+                active_memory=active_memory,
+                conversation_history=conversation_history,
+                user_role=user_role,
+                service_segment=service_segment,
+                active_account_id=active_account_id,
+                trace_steps=trace_steps,
+            )
+            if intake_step is not None:
+                headline = intake_step["headline"]
+                answer_md = intake_step["answer_md"]
+                key_points = intake_step["key_points"]
+                has_knowledge = True
+                severity = intake_step.get("severity", "KB_INFO")
+                confidence = "HIGH"
+                esc_req = intake_step.get("mcp_tool") == "slt_create_fault_ticket"
+                esc_target = intake_step.get("esc_target", "SLTMobitel Fault Intake")
+                citations = intake_step["citations"]
+                chunks = [{
+                    "text": answer_md,
+                    "title": headline,
+                    "source": "slt_customer_service_management",
+                }]
+                engine_used = intake_step["engine"]
+                mcp_tool_used = intake_step["mcp_tool"]
+                handover_md = ""
+                suggested_followups = intake_step.get("followups", [])
+            elif is_fault_ticketing:
                 if user_role == "New Customer":
                     headline = "SLTMobitel Account Required"
                     answer_md = (
@@ -1219,6 +1582,16 @@ class SLTMobitelUnifiedAgent:
                     chunks = rep["retrieved_chunks"]
                     engine_used = rep["inference_mode"]
                     handover_md = ""
+                    if (
+                        has_knowledge
+                        and user_role == "Existing Customer"
+                        and troubleshooting_stage
+                        and troubleshooting_stage != "resolved"
+                    ):
+                        suggested_followups = [
+                            "Issue still persists — log a fault ticket",
+                            "The problem is solved now",
+                        ]
 
         trace_steps.append(
             f"🧠 **Step 4 (Synthesis Engine):** Generated grounded response via `{engine_used}` using `{len(chunks)}` retrieved chunk(s)."
@@ -1235,7 +1608,6 @@ class SLTMobitelUnifiedAgent:
         )
 
         latency_ms = (time.perf_counter() - t0) * 1000
-        suggested_followups = []
 
         spoken_reply = self.voice_agent.format_for_speech(answer_md, key_points)
 

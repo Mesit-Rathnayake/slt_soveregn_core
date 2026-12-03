@@ -3134,3 +3134,32 @@ body,
     display: none;
   }
 }
+
+/* Interactive Conversational Follow-Up / Fault Intake Chips */
+.followup-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(77, 166, 255, 0.2);
+}
+
+.followup-chip {
+  background: rgba(0, 149, 255, 0.16);
+  border: 1px solid rgba(96, 178, 255, 0.42);
+  color: #e0f2fe;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+
+.followup-chip:hover {
+  background: linear-gradient(135deg, #0099ff 0%, #0072db 100%);
+  border-color: #7dd3fc;
+  color: #ffffff;
+  transform: translateY(-1px);
+}

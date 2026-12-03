@@ -430,7 +430,16 @@ class SLTMCPToolServer:
                 identifier=acc_num,
                 service_type=svc_type,
                 issue_description=desc,
-                contact_number=contact if contact else None
+                contact_number=contact if contact else None,
+                fault_category=str(args.get("fault_category") or "General Connectivity Fault"),
+                led_status=str(args.get("led_status") or "Not Specified"),
+                router_restarted=bool(args.get("router_restarted", False)),
+                affected_devices=str(args.get("affected_devices") or "All Devices"),
+                issue_started=str(args.get("issue_started") or "Today"),
+                impact_level=str(args.get("impact_level") or "High (Household Outage)"),
+                contact_name=args.get("contact_name") or None,
+                service_address=args.get("service_address") or None,
+                preferred_visit_slot=str(args.get("preferred_visit_slot") or "Anytime (08:00 - 18:00)"),
             )
             return {
                 "isError": False,

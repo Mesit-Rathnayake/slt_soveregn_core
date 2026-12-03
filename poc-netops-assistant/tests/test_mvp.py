@@ -1906,6 +1906,101 @@ def test_account_status_aware_slow_internet_troubleshooting():
         assert not ("check" in kp.lower() and "quota" in kp.lower() and "myslt" in kp.lower())
 
 
+def test_agentic_multiturn_fault_ticket_escalation_and_cancel():
+    manuals_dir = BASE_DIR / "data" / "approved_manuals"
+    agent = SLTMobitelUnifiedAgent(manuals_dir=manuals_dir, enable_embeddings=False)
+    history = []
+
+    # Turn 1: Customer reports Fibre internet issue -> gets KB troubleshooting + escalation chip
+    r1 = agent.run_agent(
+        user_input="My Fibre internet is not working",
+        user_role="Existing Customer",
+        service_segment="Fibre",
+        account_id="0112456789",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        conversation_history=history,
+    )
+    assert r1["has_enough_knowledge"] is True
+    assert any("log a fault ticket" in c.lower() for c in r1["suggested_followups"])
+    history.append({"user_input": "My Fibre internet is not working", "agent_response": r1})
+
+    # Turn 2: Customer reports issue still persists after restarting -> Agent offers fault ticket
+    r2 = agent.run_agent(
+        user_input="I restarted the router and checked all cables, the issue is still there",
+        user_role="Existing Customer",
+        service_segment="Fibre",
+        account_id="0112456789",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        conversation_history=history,
+    )
+    assert r2["mcp_tool_called"] == "slt_ticket_intake_offer"
+    assert r2["session_memory"]["ticket_intake"]["stage"] == "await_confirm"
+    assert r2["session_memory"]["ticket_intake"]["router_restarted"] is True
+    history.append({"user_input": "I restarted the router and checked all cables, the issue is still there", "agent_response": r2})
+
+    # Turn 3: Customer replies "Yes" (must NOT be swallowed by smalltalk!) -> Agent asks Step 1 (LEDs & devices)
+    r3 = agent.run_agent(
+        user_input="Yes",
+        user_role="Existing Customer",
+        service_segment="Fibre",
+        account_id="0112456789",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        conversation_history=history,
+    )
+    assert r3["mcp_tool_called"] == "slt_ticket_intake_step1"
+    assert r3["session_memory"]["ticket_intake"]["stage"] == "await_led"
+    assert "Question 1 of 2" in r3["answer_markdown"]
+    history.append({"user_input": "Yes", "agent_response": r3})
+
+    # Turn 4: Customer gives LED status -> Agent asks Step 2 (Callback number & visit slot)
+    r4 = agent.run_agent(
+        user_input="LOS Red blinking on all devices",
+        user_role="Existing Customer",
+        service_segment="Fibre",
+        account_id="0112456789",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        conversation_history=history,
+    )
+    assert r4["mcp_tool_called"] == "slt_ticket_intake_step2"
+    assert r4["session_memory"]["ticket_intake"]["stage"] == "await_contact"
+    assert "LOS Red" in r4["answer_markdown"]
+    history.append({"user_input": "LOS Red blinking on all devices", "agent_response": r4})
+
+    # Turn 5: Customer gives callback & visit window -> Agent creates rich fault ticket!
+    r5 = agent.run_agent(
+        user_input="077 555 8899, Morning",
+        user_role="Existing Customer",
+        service_segment="Fibre",
+        account_id="0112456789",
+        inference_engine="LOCAL_GROUNDED_RULE_ENGINE",
+        conversation_history=history,
+    )
+    assert r5["mcp_tool_called"] == "slt_create_fault_ticket"
+    assert "FLT-2026-" in r5["answer_markdown"]
+    assert "LOS Red (Solid or Blinking)" in r5["answer_markdown"]
+    assert "Morning (08:00 - 12:00)" in r5["answer_markdown"]
+    assert "077 555 8899" in r5["answer_markdown"]
+    assert "CRITICAL / HIGH" in r5["answer_markdown"]
+    assert r5["session_memory"]["ticket_intake"] == {}
+
+    # Also verify cancellation path and New Customer RBAC block
+    cancel_hist = [history[0], history[1]]
+    r_cancel = agent.run_agent(
+        user_input="No, not right now",
+        user_role="Existing Customer",
+        conversation_history=cancel_hist,
+    )
+    assert r_cancel["mcp_tool_called"] == "slt_ticket_intake_cancelled"
+    assert r_cancel["session_memory"]["ticket_intake"] == {}
+
+    r_new = agent.run_agent(
+        user_input="Still not working after trying everything",
+        user_role="New Customer",
+        conversation_history=[history[0]],
+    )
+    assert "blocked_by_rbac" in r_new["mcp_tool_called"]
+
+
 
 
 
