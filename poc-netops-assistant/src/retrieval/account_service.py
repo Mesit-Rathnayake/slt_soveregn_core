@@ -795,22 +795,32 @@ class SLTCustomerAccountGateway:
         seen_keys: set[tuple] = set()
         norm_main = re.sub(r"[^a-z0-9]+", "", str(main_pkg_name or "").lower())
 
-        def _label_from_key(raw_key: str, item_name: str = "") -> str:
+        def _label_from_key(raw_key: str, item_name: str = "", from_list: bool = False) -> str:
             n_norm = re.sub(r"[^a-z0-9]+", "", item_name.lower())
             if norm_main and n_norm and (n_norm == norm_main or norm_main in n_norm):
                 return "Main Package"
-            k = raw_key.lower()
-            if any(w in k for w in ("extra", "topup", "top up", "top_up")):
+            k = re.sub(r"free_?unit\w*", "", raw_key.lower())
+            if any(w in k for w in ("extra", "topup", "top up", "top_up", "extragb")):
                 return "Extra GB"
             if any(w in k for w in ("bonus", "loyalty", "gift")):
                 return "Bonus Data"
-            if any(w in k for w in ("free", "happy", "midnight", "promo")):
-                return "Free Data"
             if any(w in k for w in (
-                "vas", "addon", "add-on", "add on", "add_on", "bundle", "youtube", "zoom", "gaming",
-                "messenger", "lms", "netflix", "meet", "work", "study", "learn", "social", "tiktok",
-                "whatsapp", "instagram", "facebook", "entertainment", "stream", "video", "7xfun",
+                "vas", "addon", "add-on", "add on", "add_on", "addons", "add_ons", "bundle", "bbvas",
+                "youtube", "zoom", "gaming", "messenger", "lms", "netflix", "meet", "work", "study",
+                "learn", "social", "tiktok", "whatsapp", "instagram", "facebook", "entertainment",
+                "stream", "video", "7xfun", "7x", "peotvgo", "peo mobile", "kaspersky", "duthaya",
+                "kimaki", "storage", "teams", "spotify", "viber", "telegram", "roole", "flick", "edu",
             )):
+                return "Data Add-On"
+            if any(w in k for w in ("free", "happy", "midnight", "promo", "night_data", "night data")):
+                return "Free Data"
+            # Explicit primary/base package container keys (only when not a secondary list item)
+            pk = raw_key.lower().replace(item_name.lower(), "").strip()
+            if any(w in pk for w in ("my_package", "my package", "mypackage", "base_package", "primary")):
+                if not from_list or not norm_main:
+                    return "Main Package"
+            # Non-main items inside usage/package arrays default to Data Add-On so add-on packs (incl. "Anytime 20GB") are never dropped
+            if from_list and k.strip() and not pk.startswith("main_package"):
                 return "Data Add-On"
             return "Main Package"
 
@@ -873,7 +883,7 @@ class SLTCustomerAccountGateway:
                 or parent_key.replace("_", " ").title()
                 or "Data Quota"
             ).strip()
-            category = _label_from_key(f"{parent_key} {name}", item_name=name)
+            category = _label_from_key(f"{parent_key} {name}", item_name=name, from_list=from_list)
             expiry = str(d.get("expiry_date") or d.get("expiryDate") or d.get("expire_date") or d.get("validity") or "").strip()
             pct = (
                 cls._safe_float(d.get("percentage"), -1.0)
@@ -904,19 +914,14 @@ class SLTCustomerAccountGateway:
         def _walk(node, parent_key: str = "", from_list: bool = False) -> int:
             added_here = 0
             if isinstance(node, dict):
-                # Walk children FIRST so individual add-on items inside lists take priority over parent aggregate totals
-                child_added = 0
+                b = _extract_one(node, parent_key, from_list=from_list)
+                if b:
+                    raw_buckets.append(b)
+                    added_here += 1
                 for k, v in node.items():
                     if isinstance(v, (dict, list)):
                         next_key = f"{parent_key} {k}" if parent_key and parent_key != "main_package" else k
-                        child_added += _walk(v, next_key, from_list=from_list or isinstance(v, list))
-                added_here += child_added
-                # Only extract this dict itself if it did NOT already yield individual child buckets
-                if child_added == 0:
-                    b = _extract_one(node, parent_key, from_list=from_list)
-                    if b:
-                        raw_buckets.append(b)
-                        added_here += 1
+                        added_here += _walk(v, next_key, from_list=from_list or isinstance(v, list))
             elif isinstance(node, list):
                 for item in node:
                     if isinstance(item, (dict, list)):
@@ -925,7 +930,7 @@ class SLTCustomerAccountGateway:
 
         _walk(gb_payload, "main_package", from_list=False)
 
-        # Deduplicate aggregate summaries whenever individual items exist in the same category
+        # Deduplicate aggregate summaries whenever individual items exist in the SAME category
         # (e.g., drop a combined 50 GB add-on summary when individual 30 GB + 20 GB add-ons are present)
         by_cat: dict[str, list[dict]] = {}
         for b in raw_buckets:
@@ -956,20 +961,23 @@ class SLTCustomerAccountGateway:
 
             final_buckets.extend(kept)
 
-        # Order: Main Package first (primary), then Data Add-On, Extra GB, Bonus Data, Free Data
-        cat_order = {"Main Package": 0, "Data Add-On": 1, "Extra GB": 2, "Bonus Data": 3, "Free Data": 4}
+        # Order matching official MySLT portal: Main Package, Extra GB, Bonus Data, Add-Ons Data, Free Data
+        cat_order = {"Main Package": 0, "Extra GB": 1, "Bonus Data": 2, "Data Add-On": 3, "Free Data": 4}
         final_buckets.sort(key=lambda x: (cat_order.get(x["category"], 9), -x["limit"]))
 
         cleaned: list[dict] = []
         friendly = {
-            "Data Add-On": "VAS Data Add-Ons",
-            "Extra GB": "Extra GB Data",
+            "Data Add-On": "Add-Ons Data",
+            "Extra GB": "Extra GB",
             "Bonus Data": "Bonus Data",
             "Free Data": "Free Data",
         }
         for idx, b in enumerate(final_buckets):
             nice_name = b["name"]
-            if re.search(r"summary$", nice_name.strip(), re.IGNORECASE) or nice_name.lower().startswith(("vas data", "extra gb data", "free data", "bonus data")):
+            if (
+                re.search(r"summary$", nice_name.strip(), re.IGNORECASE)
+                or nice_name.lower().startswith(("vas data", "extra gb", "free data", "bonus data", "add-ons data", "addons data"))
+            ):
                 nice_name = friendly.get(b["category"], re.sub(r"\s*summary$", "", nice_name, flags=re.IGNORECASE).strip())
             cleaned.append({
                 "category": b["category"],
@@ -987,16 +995,21 @@ class SLTCustomerAccountGateway:
 
     @classmethod
     def _addon_category(cls, text: str) -> str:
-        k = str(text or "").lower()
-        if any(w in k for w in ("extra", "topup", "top up", "top_up")):
+        k = re.sub(r"free_?unit\w*", "", str(text or "").lower())
+        if any(w in k for w in ("extra", "topup", "top up", "top_up", "extragb")):
             return "Extra GB"
         if any(w in k for w in ("bonus", "loyalty", "gift")):
             return "Bonus Data"
+        if any(w in k for w in (
+            "vas", "addon", "add-on", "add on", "add_on", "addons", "add_ons", "bundle", "bbvas",
+            "youtube", "zoom", "gaming", "messenger", "lms", "netflix", "meet", "work", "study",
+            "learn", "social", "tiktok", "whatsapp", "instagram", "facebook", "entertainment",
+            "stream", "video", "7xfun", "7x", "peotvgo", "peo mobile", "kaspersky", "duthaya",
+            "kimaki", "storage", "teams", "spotify", "viber", "telegram", "roole", "flick", "edu",
+        )):
+            return "Data Add-On"
         if any(w in k for w in ("free", "happy", "midnight", "night", "promo")):
             return "Free Data"
-        if any(w in k for w in ("vas", "addon", "add-on", "add on", "add_on", "bundle", "youtube", "zoom", "gaming",
-                                "messenger", "lms", "netflix", "meet", "work", "study", "learn", "social", "video")):
-            return "Data Add-On"
         return "Main Package"
 
     @classmethod
@@ -1110,14 +1123,6 @@ class SLTCustomerAccountGateway:
             summary_idx = next(
                 (i for i, b in enumerate(result) if b["category"] == cat and not b.get("is_primary")), None
             )
-            if summary_idx is None:
-                # Category label mismatch: match a non-primary summary whose limit equals the packs' total
-                pack_total = round(sum(p["limit"] for p in cat_packs), 2)
-                summary_idx = next(
-                    (i for i, b in enumerate(result)
-                     if not b.get("is_primary") and abs(b["limit"] - pack_total) <= 0.6),
-                    None,
-                )
             summary = result[summary_idx] if summary_idx is not None else None
             summary_limit = summary["limit"] if summary else 0.0
             summary_rem = summary["remaining"] if summary else 0.0
@@ -1305,19 +1310,7 @@ class SLTCustomerAccountGateway:
                 cust_name = f"{local_num[:3]} {local_num[3:6]} {local_num[6:]}"
         pkg_name = pkg_name.replace("_", " ").strip()
 
-        # Fetch available Extra GB & VAS Data Add-On bundles for this customer's real package
-        extra_gb_raw, vas_raw = {}, {}
-        if pkg_name and pkg_name != "SLTMobitel Active Plan":
-            egb_res = self.remote_mcp.call_tool(
-                "show_extra_gb_packages", {"telephone_no": digits, "package_name": pkg_name}, timeout=12.0
-            )
-            vas_res = self.remote_mcp.call_tool(
-                "show_vas_data_bundle_packages", {"telephone_no": digits, "package_name": pkg_name}, timeout=12.0
-            )
-            extra_gb_raw = egb_res.get("data") if egb_res.get("ok") else {}
-            vas_raw = vas_res.get("data") if vas_res.get("ok") else {}
-
-        # Detect service segment from live service detail
+        # Detect service segment from live service detail (skip purchase-catalog calls to keep dashboard fast & usage-only)
         svc_blob = json.dumps(svc, default=str).lower() if svc else ""
         if "fibre" in svc_blob or "fiber" in svc_blob or "ftth" in svc_blob:
             seg, cat = "Fibre", "Fibre Broadband (FTTH)"
@@ -1329,31 +1322,32 @@ class SLTCustomerAccountGateway:
             fallback_sub = self._lookup_subscriber_record(digits)
             seg, cat = fallback_sub["service_segment"], fallback_sub["service_category"]
 
-        # Parse ALL data buckets (Main Package, Bonus, Free Data, Extra GB, VAS Add-ons)
+        # Parse ALL data buckets (Main Package, Extra GB, Bonus Data, Add-Ons Data, Free Data)
         data_buckets = self._parse_data_buckets(gb, main_pkg_name=pkg_name)
 
-        # SLT's show_gb_balance often returns only per-category SUMMARIES (e.g. vas_data_summary = 50 GB).
-        # Pull the individually purchased packs (e.g. 30 GB + 20 GB) trying both 11-digit (94...) and 10-digit (0...) formats.
-        lte_candidates = []
-        sub_id_str = self._extract_mcp_str(auth_data or {}, "subscriber_id", "subscriberId") or self._extract_mcp_str(svc, "subscriberId", "subscriber_id")
-        if sub_id_str and re.fullmatch(r"\d{10,12}", sub_id_str):
-            lte_candidates.append(sub_id_str)
-        if digits.startswith("0") and len(digits) == 10:
-            lte_candidates.append("94" + digits[1:])
-        lte_candidates.append(digits)
-
+        # For LTE connections, optionally inspect show_lte_purchased_packages (never pass `svc` to pack parser)
         lte_pkgs_raw = {}
-        for cand_no in dict.fromkeys(lte_candidates):
-            lte_res = self.remote_mcp.call_tool("show_lte_purchased_packages", {"telephone_no": cand_no}, timeout=10.0)
-            if lte_res.get("ok") and lte_res.get("data"):
-                cand_data = lte_res.get("data")
-                if not (isinstance(cand_data, dict) and (cand_data.get("error") or cand_data.get("isSuccess") is False)):
-                    lte_pkgs_raw = cand_data
-                    if self._parse_individual_packs(lte_pkgs_raw):
+        if "lte" in svc_blob or "4g" in svc_blob or "prepaid" in svc_blob:
+            lte_candidates = []
+            sub_id_str = self._extract_mcp_str(auth_data or {}, "subscriber_id", "subscriberId") or self._extract_mcp_str(svc, "subscriberId", "subscriber_id")
+            if sub_id_str and re.fullmatch(r"\d{10,12}", sub_id_str):
+                lte_candidates.append(sub_id_str)
+            elif digits.startswith("0") and len(digits) == 10:
+                lte_candidates.append("94" + digits[1:])
+            else:
+                lte_candidates.append(digits)
+
+            for cand_no in list(dict.fromkeys(lte_candidates))[:1]:
+                lte_res = self.remote_mcp.call_tool("show_lte_purchased_packages", {"telephone_no": cand_no}, timeout=6.0)
+                if lte_res.get("ok") and lte_res.get("data"):
+                    cand_data = lte_res.get("data")
+                    if not (isinstance(cand_data, dict) and (cand_data.get("error") or cand_data.get("isSuccess") is False)):
+                        lte_pkgs_raw = cand_data
                         break
 
-        individual_packs = self._parse_individual_packs([lte_pkgs_raw, svc])
-        data_buckets = self._merge_individual_packs(data_buckets, individual_packs)
+        if lte_pkgs_raw:
+            individual_packs = self._parse_individual_packs(lte_pkgs_raw)
+            data_buckets = self._merge_individual_packs(data_buckets, individual_packs)
         with self._lock:
             self._raw_usage_debug[digits] = {
                 "show_gb_balance": gb,
@@ -1363,8 +1357,8 @@ class SLTCustomerAccountGateway:
 
         active_services = self._parse_active_services(svc)
         bill_cycles = self._parse_bill_cycles(bill_hist)
-        available_extra_gb = self._parse_offer_list(extra_gb_raw, "Extra GB")
-        available_vas_bundles = self._parse_offer_list(vas_raw, "VAS Add-On")
+        available_extra_gb: list[dict] = []
+        available_vas_bundles: list[dict] = []
 
         # Main KPI quota numbers: prefer primary bucket if parsed, else fallback extraction
         if data_buckets:
@@ -1647,8 +1641,20 @@ class SLTCustomerAccountGateway:
                 "is_summary": False,
             },
             {
+                "category": "Extra GB",
+                "name": "Extra GB",
+                "used": 2.5,
+                "remaining": 7.5,
+                "limit": 10.0,
+                "unit": "GB",
+                "percentage": 75.0,
+                "expiry_date": "2026-12-31",
+                "is_primary": False,
+                "is_summary": False,
+            },
+            {
                 "category": "Bonus Data",
-                "name": "Loyalty Bonus Data",
+                "name": "Bonus Data",
                 "used": 3.5,
                 "remaining": 16.5,
                 "limit": 20.0,
@@ -1660,13 +1666,25 @@ class SLTCustomerAccountGateway:
             },
             {
                 "category": "Data Add-On",
-                "name": "Work & Stream Add-On",
+                "name": "Add-Ons Data",
                 "used": 4.2,
-                "remaining": 10.8,
-                "limit": 15.0,
+                "remaining": 25.8,
+                "limit": 30.0,
                 "unit": "GB",
-                "percentage": 72.0,
-                "expiry_date": "2026-12-20",
+                "percentage": 86.0,
+                "expiry_date": "2026-12-25",
+                "is_primary": False,
+                "is_summary": False,
+            },
+            {
+                "category": "Free Data",
+                "name": "Free Data",
+                "used": 12.0,
+                "remaining": 38.0,
+                "limit": 50.0,
+                "unit": "GB",
+                "percentage": 76.0,
+                "expiry_date": "2026-12-31",
                 "is_primary": False,
                 "is_summary": False,
             },

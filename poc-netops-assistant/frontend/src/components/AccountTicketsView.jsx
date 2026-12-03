@@ -184,9 +184,8 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const [lookupId, setLookupId] = useState('FLT-2026-1042');
   const [lookupResult, setLookupResult] = useState(null);
   const [selectedTicket, setSelectedTicket] = useState(null);
-  const [addonTab, setAddonTab] = useState('extra_gb'); // 'extra_gb' | 'vas'
   const [pinnedBucketIdx, setPinnedBucketIdx] = useState(null);
-  const [openDrawer, setOpenDrawer] = useState(null); // 'services' | 'billing' | 'addons' | null
+  const [openDrawer, setOpenDrawer] = useState(null); // 'services' | 'billing' | null
 
   const loadProfile = async (forceRefresh = false) => {
     setLoadingProfile(true);
@@ -339,20 +338,81 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
       expiry_date: '',
     };
   const secondaryBuckets = dataBuckets.filter((b) => b !== primaryBucket);
-  const allBuckets = [primaryBucket, ...secondaryBuckets];
+
+  // Build the 5 canonical MySLT usage categories (My Package, Extra GB, Bonus Data, Add-Ons Data, Free Data)
+  // while preserving per-bundle breakdowns whenever multiple add-ons exist (e.g. 30 GB + 20 GB).
+  const buildCategorySlot = (catKey, displayLabel) => {
+    const items = secondaryBuckets.filter((b) => b.category === catKey);
+    if (items.length === 0) {
+      return {
+        category: catKey,
+        tabLabel: displayLabel,
+        name: displayLabel,
+        used: 0,
+        remaining: 0,
+        limit: 0,
+        unit: 'GB',
+        expiry_date: '',
+        is_na: true,
+        subPacks: [],
+      };
+    }
+    if (items.length === 1) {
+      const only = items[0];
+      return {
+        ...only,
+        tabLabel: displayLabel,
+        name: only.name || displayLabel,
+        is_na: false,
+        subPacks: [],
+      };
+    }
+    const sumLimit = items.reduce((s, x) => s + Number(x.limit || 0), 0);
+    const sumUsed = items.reduce((s, x) => s + Number(x.used || 0), 0);
+    const sumRem = items.reduce((s, x) => s + Number(x.remaining || 0), 0);
+    return {
+      category: catKey,
+      tabLabel: displayLabel,
+      name: `${displayLabel} (${items.length} Active Packs)`,
+      used: sumUsed,
+      remaining: sumRem,
+      limit: sumLimit,
+      unit: items[0].unit || 'GB',
+      expiry_date: items.find((x) => x.expiry_date)?.expiry_date || '',
+      is_na: false,
+      subPacks: items,
+    };
+  };
+
+  const allBuckets = [
+    {
+      ...primaryBucket,
+      category: 'Main Package',
+      tabLabel: 'My Package',
+      is_na: false,
+      subPacks: [],
+    },
+    buildCategorySlot('Extra GB', 'Extra GB'),
+    buildCategorySlot('Bonus Data', 'Bonus Data'),
+    buildCategorySlot('Data Add-On', 'Add-Ons Data'),
+    buildCategorySlot('Free Data', 'Free Data'),
+  ];
+
+  const addonSlotIdx = 3;
+  const addonBucket = allBuckets[addonSlotIdx];
   const safeSelectedIdx =
     pinnedBucketIdx !== null && pinnedBucketIdx >= 0 && pinnedBucketIdx < allBuckets.length
       ? pinnedBucketIdx
       : 0;
-  const activeBucket = allBuckets[safeSelectedIdx] || primaryBucket;
+  const activeBucket = allBuckets[safeSelectedIdx] || allBuckets[0];
   const activePct =
     activeBucket.limit > 0
       ? Math.min(100, Math.max(0, (Number(activeBucket.remaining) / Number(activeBucket.limit)) * 100))
       : 0;
-  const activeTheme = themeFor(activeBucket === primaryBucket ? 'Main Package' : activeBucket.category);
-  const extraGbRemaining = secondaryBuckets
-    .filter((b) => b.category === 'Extra GB')
-    .reduce((s, b) => s + Number(b.remaining || 0), 0);
+  const activeTheme = themeFor(activeBucket.category);
+  const extraGbRemaining = Number(allBuckets[1]?.remaining || 0);
+  const anytimeRemaining = Number(primaryBucket.remaining || 0) + extraGbRemaining;
+  const anytimeLimit = Number(primaryBucket.limit || 0) + Number(allBuckets[1]?.limit || 0);
   const isThrottled = Number(primaryBucket.remaining || 0) <= 0 && extraGbRemaining <= 0;
   const planTitle =
     typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
@@ -362,13 +422,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const isCreditBalance = rawBalance < 0;
   const activeServices = Array.isArray(profile?.active_services) ? profile.active_services : [];
   const billCycles = Array.isArray(profile?.billing_summary?.cycles) ? profile.billing_summary.cycles : [];
-  const extraGbOffers = Array.isArray(profile?.available_extra_gb) ? profile.available_extra_gb : [];
-  const vasOffers = Array.isArray(profile?.available_vas_bundles) ? profile.available_vas_bundles : [];
   const toggleDrawer = (key) => setOpenDrawer((prev) => (prev === key ? null : key));
-  const openAddonSection = (tabKey) => {
-    setAddonTab(tabKey);
-    setOpenDrawer('addons');
-  };
 
   return (
     <div>
@@ -407,7 +461,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
       {/* MySLT Reference Dashboard Shell */}
       {subTab === 'overview' && profile && (
         <div className="myslt-shell">
-          {/* Top Package Status + Action Strip */}
+          {/* Top Package Status + Read-Only Usage KPI Strip (No Upsell Buttons) */}
           <div className="myslt-top-strip">
             <div className="myslt-pkg-box">
               <div><strong>Package :</strong> {planTitle}</div>
@@ -422,47 +476,57 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
 
             <button
               type="button"
-              className="myslt-action-tile"
-              onClick={() => openAddonSection('extra_gb')}
+              className={`myslt-usage-kpi ${safeSelectedIdx === 0 ? 'selected' : ''}`}
+              onClick={() => setPinnedBucketIdx(0)}
             >
-              Get Extra GB
+              <span className="myslt-kpi-eyebrow">Base + Extra GB Remaining</span>
+              <strong className="myslt-kpi-val">
+                {anytimeRemaining.toFixed(1)} <span>GB</span>
+              </strong>
+              <span className="myslt-kpi-sub">
+                of {anytimeLimit.toFixed(1)} GB allocated
+              </span>
             </button>
+
             <button
               type="button"
-              className="myslt-action-tile"
-              onClick={() => openAddonSection('vas')}
+              className={`myslt-usage-kpi addon ${safeSelectedIdx === addonSlotIdx ? 'selected' : ''}`}
+              onClick={() => setPinnedBucketIdx(addonSlotIdx)}
             >
-              Get Data Add-ons
-            </button>
-            <button
-              type="button"
-              className="myslt-action-tile"
-              onClick={() => setSubTab('report')}
-            >
-              Report a Fault
+              <span className="myslt-kpi-eyebrow">Add-Ons Data Remaining</span>
+              <strong className="myslt-kpi-val">
+                {addonBucket.is_na ? 'N/A' : <>{Number(addonBucket.remaining || 0).toFixed(1)} <span>{addonBucket.unit}</span></>}
+              </strong>
+              <span className="myslt-kpi-sub">
+                {addonBucket.is_na
+                  ? 'No active add-on packs'
+                  : `${Number(addonBucket.used || 0).toFixed(1)} used of ${Number(addonBucket.limit || 0).toFixed(1)} ${addonBucket.unit}`}
+              </span>
             </button>
           </div>
 
           {/* 3-Column MySLT Usage + Billing Grid */}
           <div className="myslt-main-grid">
-            {/* Left Vertical Quota Selector Stack */}
+            {/* Left Vertical Quota Selector Stack (All 5 Canonical MySLT Categories) */}
             <div className="myslt-quota-tabs" role="tablist" aria-label="Data quota categories">
               {allBuckets.map((b, idx) => {
                 const selected = safeSelectedIdx === idx;
-                const label = idx === 0 ? 'My Package' : b.name;
+                const label = b.tabLabel || b.name;
                 return (
                   <button
-                    key={`${b.category}-${b.name}-${idx}`}
+                    key={`${b.category}-${label}-${idx}`}
                     type="button"
                     role="tab"
                     aria-selected={selected}
-                    className={`myslt-qtab ${selected ? 'active' : ''}`}
+                    className={`myslt-qtab ${selected ? 'active' : ''} ${b.is_na ? 'na' : ''}`}
                     onClick={() => setPinnedBucketIdx(idx)}
                     onMouseEnter={() => setPinnedBucketIdx(idx)}
                   >
                     <span className="myslt-qtab-title">{label}</span>
                     <span className="myslt-qtab-sub">
-                      {Number(b.used || 0).toFixed(1)} used from {Number(b.limit || 0).toFixed(1)}{b.unit}
+                      {b.is_na
+                        ? 'N/A'
+                        : `${Number(b.used || 0).toFixed(1)} used from ${Number(b.limit || 0).toFixed(1)}${b.unit}`}
                     </span>
                   </button>
                 );
@@ -480,7 +544,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
               </div>
 
               <div className="myslt-stage-subtitle">
-                {safeSelectedIdx === 0 ? 'Any Time Usage' : `${activeBucket.name} (${activeBucket.category})`}
+                {safeSelectedIdx === 0 ? 'Any Time Usage.' : activeBucket.name}
               </div>
 
               <DonutRing
@@ -491,14 +555,45 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                 to={safeSelectedIdx === 0 ? '#22d3ee' : activeTheme.to}
               />
 
-              <div className="myslt-used-headline">
-                {Number(activeBucket.used || 0).toFixed(1)} {activeBucket.unit} USED OF{' '}
-                {Number(activeBucket.limit || 0).toFixed(1)} {activeBucket.unit}
-              </div>
-              <div className="myslt-rem-sub">
-                Remaining: <strong>{Number(activeBucket.remaining || 0).toFixed(1)} {activeBucket.unit}</strong>
-                {activeBucket.expiry_date ? ` · (Valid Till : ${activeBucket.expiry_date})` : ''}
-              </div>
+              {activeBucket.is_na ? (
+                <>
+                  <div className="myslt-used-headline">NO ACTIVE {(activeBucket.tabLabel || 'QUOTA').toUpperCase()}</div>
+                  <div className="myslt-rem-sub">No allocation recorded for the current billing cycle</div>
+                </>
+              ) : (
+                <>
+                  <div className="myslt-used-headline">
+                    {Number(activeBucket.used || 0).toFixed(1)} {activeBucket.unit} USED OF{' '}
+                    {Number(activeBucket.limit || 0).toFixed(1)} {activeBucket.unit}
+                  </div>
+                  <div className="myslt-rem-sub">
+                    Remaining: <strong>{Number(activeBucket.remaining || 0).toFixed(1)} {activeBucket.unit}</strong>
+                    {activeBucket.expiry_date ? ` · (Valid Till : ${activeBucket.expiry_date})` : ''}
+                  </div>
+                </>
+              )}
+
+              {/* Per-Bundle Breakdown when 2+ individual add-on packs exist */}
+              {Array.isArray(activeBucket.subPacks) && activeBucket.subPacks.length > 1 && (
+                <div className="myslt-subpacks-list">
+                  {activeBucket.subPacks.map((sp, sIdx) => {
+                    const spPct = sp.limit > 0 ? Math.min(100, Math.max(0, (sp.remaining / sp.limit) * 100)) : 0;
+                    return (
+                      <div key={`${sp.name}-${sIdx}`} className="myslt-subpack-item">
+                        <div className="myslt-subpack-top">
+                          <strong>{sp.name}</strong>
+                          <span>
+                            {Number(sp.remaining || 0).toFixed(1)} / {Number(sp.limit || 0).toFixed(1)} {sp.unit} left
+                          </span>
+                        </div>
+                        <div className="myslt-subpack-bar">
+                          <span style={{ width: `${spPct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Right Sidebar: Signature MySLT Green Billing Card + Quick Tiles */}
@@ -544,9 +639,9 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                   <Wrench size={20} />
                   <span>Complaints</span>
                 </button>
-                <button type="button" className="myslt-qtile" onClick={() => openAddonSection('vas')}>
+                <button type="button" className="myslt-qtile" onClick={() => setPinnedBucketIdx(addonSlotIdx)}>
                   <Database size={20} />
-                  <span>Add-Ons</span>
+                  <span>Add-Ons Usage</span>
                 </button>
                 <button type="button" className="myslt-qtile" onClick={() => setSubTab('track')}>
                   <Search size={20} />
@@ -558,8 +653,8 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
         </div>
       )}
 
-      {/* TIER 3: Progressive-Disclosure Glass Drawers (Billing History, Services, Available Add-Ons) */}
-      {subTab === 'overview' && profile && (billCycles.length > 0 || activeServices.length > 0 || extraGbOffers.length > 0 || vasOffers.length > 0) && (
+      {/* TIER 3: Progressive-Disclosure Glass Drawers (Billing History & Active Services Only) */}
+      {subTab === 'overview' && profile && (billCycles.length > 0 || activeServices.length > 0) && (
         <div className="glass-drawer-stack">
           {billCycles.length > 0 && (
             <div className={`glass-drawer-card ${openDrawer === 'billing' ? 'open' : ''}`}>
@@ -626,61 +721,6 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                           <td>{s.name}</td>
                           <td><code>{s.service_id || '—'}</code></td>
                           <td><strong style={{ color: '#50b848' }}>{s.status}</strong></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-
-          {(extraGbOffers.length > 0 || vasOffers.length > 0) && (
-            <div className={`glass-drawer-card ${openDrawer === 'addons' ? 'open' : ''}`}>
-              <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('addons')}>
-                <span className="glass-drawer-title">
-                  <Database size={16} /> Available Extra GB &amp; Data Add-On Packs
-                  <span className="glass-count-pill">{extraGbOffers.length + vasOffers.length}</span>
-                </span>
-                {openDrawer === 'addons' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
-              {openDrawer === 'addons' && (
-                <div className="glass-drawer-body">
-                  <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.75rem' }}>
-                    <button
-                      type="button"
-                      className={`subtab ${addonTab === 'extra_gb' ? 'active' : ''}`}
-                      onClick={() => setAddonTab('extra_gb')}
-                    >
-                      Extra GB ({extraGbOffers.length})
-                    </button>
-                    <button
-                      type="button"
-                      className={`subtab ${addonTab === 'vas' ? 'active' : ''}`}
-                      onClick={() => setAddonTab('vas')}
-                    >
-                      VAS Data Bundles ({vasOffers.length})
-                    </button>
-                  </div>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Category</th>
-                        <th>Pack / Volume</th>
-                        <th>Price (Rs.)</th>
-                        <th>Validity</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(addonTab === 'extra_gb' ? extraGbOffers : vasOffers).map((o, idx) => (
-                        <tr key={`${o.package_id}-${idx}`}>
-                          <td>{o.category}</td>
-                          <td>
-                            <strong>{o.name}</strong>
-                            {o.volume_gb ? <span style={{ color: '#64748b' }}> ({o.volume_gb})</span> : null}
-                          </td>
-                          <td><strong>Rs. {Number(o.price_rs || 0).toLocaleString()}</strong></td>
-                          <td>{o.validity || '—'}</td>
                         </tr>
                       ))}
                     </tbody>

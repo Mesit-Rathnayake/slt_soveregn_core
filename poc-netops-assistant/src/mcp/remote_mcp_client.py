@@ -106,7 +106,7 @@ class SLTMCPRemoteClient:
             method="GET",
         )
         try:
-            resp = urllib.request.urlopen(req, timeout=30)
+            resp = urllib.request.urlopen(req, timeout=300)
             self._sse_response = resp
             event_type: str | None = None
             data_lines: list[str] = []

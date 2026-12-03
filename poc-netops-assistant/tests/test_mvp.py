@@ -1774,8 +1774,8 @@ def test_remote_mcp_hub_otp_and_live_account_flow():
         assert len(ver["profile"]["data_buckets"]) == 3
         assert len(ver["profile"]["active_services"]) == 1
         assert len(ver["profile"]["billing_summary"]["cycles"]) == 1
-        assert len(ver["profile"]["available_extra_gb"]) == 1
-        assert len(ver["profile"]["available_vas_bundles"]) == 1
+        assert ver["profile"]["available_extra_gb"] == []
+        assert ver["profile"]["available_vas_bundles"] == []
 
         # 4. Live MCP tool context query for billing
         ctx = gw.query_live_mcp_account_context("0112150026", "Show my bill history")
@@ -1870,20 +1870,42 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
     real_slt_gb = {
         "package_name": "4G_LTE HBB Anytime 115GB",
         "my_package_summary": {"limit": "115.0", "used": "115.0", "volume_unit": "GB"},
-        "usageDetails": [
-            {"name": "4G_LTE HBB Anytime 115GB", "limit": "115.0", "used": "115.0", "expiry_date": "15-Dec", "volume_unit": "GB"}
-        ],
+        "my_package_info": {
+            "package_name": "4G_LTE HBB Anytime 115GB",
+            "usageDetails": [
+                {"name": "4G_LTE HBB Anytime 115GB", "limit": "115.0", "used": "115.0", "expiry_date": "15-Dec", "volume_unit": "GB"}
+            ],
+        },
         "vas_data_summary": {"limit": "50.0", "used": "2.2", "volume_unit": "GB"},
         "extra_gb_data_summary": {"limit": "72.0", "used": "72.0", "volume_unit": "GB"},
-        "free_data_summary": {"limit": "47.0", "used": "47.0", "volume_unit": "GB"},
+        "free_data_summary": {"limit": "0.0", "used": "47.0", "volume_unit": "GB"},
     }
     parsed_real = gw._parse_data_buckets(real_slt_gb, main_pkg_name="4G LTE HBB Anytime 115GB")
     cats = [b["category"] for b in parsed_real]
     assert parsed_real[0]["category"] == "Main Package"
     assert parsed_real[0]["expiry_date"] == "15-Dec"
     assert "Data Add-On" in cats
+    addon_item = next(b for b in parsed_real if b["category"] == "Data Add-On")
+    assert addon_item["name"] == "Add-Ons Data"
+    assert addon_item["used"] == 2.2
+    assert addon_item["remaining"] == 47.8
+    assert addon_item["limit"] == 50.0
     assert "Extra GB" in cats
     assert "Free Data" in cats
+
+    # 9. Non-primary add-on packs inside usage arrays without 'vas' in their title are preserved as Data Add-On
+    nested_addons_gb = {
+        "package_name": "4G_LTE HBB Anytime 115GB",
+        "my_package_summary": {"limit": "115.0", "used": "115.0", "volume_unit": "GB"},
+        "other_packages": [
+            {"name": "SLT Storage 30GB", "limit": "30.0", "used": "1.5", "volume_unit": "GB"},
+            {"name": "Anytime Pack 20GB", "limit": "20.0", "used": "0.7", "volume_unit": "GB"},
+        ],
+    }
+    parsed_nested = gw._parse_data_buckets(nested_addons_gb, main_pkg_name="4G LTE HBB Anytime 115GB")
+    nested_addons = [b for b in parsed_nested if b["category"] == "Data Add-On"]
+    assert len(nested_addons) == 2
+    assert sorted(b["limit"] for b in nested_addons) == [20.0, 30.0]
 
 
 def test_account_status_aware_slow_internet_troubleshooting():

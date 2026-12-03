@@ -2792,9 +2792,73 @@ body,
 
 .myslt-top-strip {
   display: grid;
-  grid-template-columns: 1.55fr repeat(3, minmax(130px, 1fr));
+  grid-template-columns: 1.7fr 1fr 1fr;
   gap: 0.85rem;
   margin-bottom: 1.15rem;
+}
+
+.myslt-usage-kpi {
+  background: rgba(16, 64, 130, 0.72);
+  border: 1px solid rgba(86, 172, 255, 0.3);
+  border-radius: 12px;
+  padding: 0.8rem 1rem;
+  color: #e2e8f0;
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease, box-shadow 0.18s ease;
+}
+
+.myslt-usage-kpi:hover {
+  background: rgba(24, 86, 170, 0.86);
+  border-color: rgba(125, 211, 252, 0.55);
+  transform: translateY(-1px);
+}
+
+.myslt-usage-kpi.selected {
+  background: linear-gradient(145deg, rgba(0, 153, 255, 0.28) 0%, rgba(16, 64, 130, 0.88) 100%);
+  border-color: #38bdf8;
+  box-shadow: 0 8px 22px rgba(0, 153, 255, 0.24);
+}
+
+.myslt-usage-kpi.addon.selected {
+  background: linear-gradient(145deg, rgba(139, 92, 246, 0.3) 0%, rgba(16, 64, 130, 0.88) 100%);
+  border-color: #c084fc;
+  box-shadow: 0 8px 22px rgba(139, 92, 246, 0.26);
+}
+
+.myslt-kpi-eyebrow {
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93c5fd;
+}
+
+.myslt-usage-kpi.addon .myslt-kpi-eyebrow {
+  color: #d8b4fe;
+}
+
+.myslt-kpi-val {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.15;
+}
+
+.myslt-kpi-val span {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #bae6fd;
+}
+
+.myslt-kpi-sub {
+  font-size: 0.74rem;
+  color: rgba(226, 240, 255, 0.82);
 }
 
 .myslt-pkg-box {
@@ -3016,6 +3080,64 @@ body,
 
 .myslt-rem-sub strong {
   color: #ffffff;
+}
+
+.myslt-qtab.na:not(.active) {
+  opacity: 0.76;
+}
+
+.myslt-subpacks-list {
+  width: 100%;
+  max-width: 390px;
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid rgba(96, 178, 255, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  text-align: left;
+}
+
+.myslt-subpack-item {
+  background: rgba(6, 33, 71, 0.55);
+  border: 1px solid rgba(125, 211, 252, 0.22);
+  border-radius: 9px;
+  padding: 0.5rem 0.7rem;
+}
+
+.myslt-subpack-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.76rem;
+  color: #e2e8f0;
+  margin-bottom: 5px;
+}
+
+.myslt-subpack-top strong {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.myslt-subpack-top span {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: #c4b5fd;
+}
+
+.myslt-subpack-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.myslt-subpack-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #8b5cf6 0%, #22d3ee 100%);
 }
 
 /* Right Column: Signature MySLT Green Billing Card + Quick Tiles */
