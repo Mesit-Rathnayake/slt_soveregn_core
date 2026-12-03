@@ -2790,99 +2790,45 @@ body,
   box-shadow: 0 18px 44px rgba(2, 12, 28, 0.42);
 }
 
-.myslt-top-strip {
-  display: grid;
-  grid-template-columns: 1.7fr 1fr 1fr;
-  gap: 0.85rem;
-  margin-bottom: 1.15rem;
-}
-
-.myslt-usage-kpi {
+.myslt-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.9rem 1.75rem;
   background: rgba(16, 64, 130, 0.72);
   border: 1px solid rgba(86, 172, 255, 0.3);
   border-radius: 12px;
-  padding: 0.8rem 1rem;
+  padding: 0.85rem 1.15rem;
+  margin-bottom: 1.1rem;
   color: #e2e8f0;
-  cursor: pointer;
-  text-align: left;
+  font-size: 0.86rem;
+}
+
+.myslt-header-item {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease, box-shadow 0.18s ease;
+  align-items: center;
+  gap: 0.55rem;
 }
 
-.myslt-usage-kpi:hover {
-  background: rgba(24, 86, 170, 0.86);
-  border-color: rgba(125, 211, 252, 0.55);
-  transform: translateY(-1px);
-}
-
-.myslt-usage-kpi.selected {
-  background: linear-gradient(145deg, rgba(0, 153, 255, 0.28) 0%, rgba(16, 64, 130, 0.88) 100%);
-  border-color: #38bdf8;
-  box-shadow: 0 8px 22px rgba(0, 153, 255, 0.24);
-}
-
-.myslt-usage-kpi.addon.selected {
-  background: linear-gradient(145deg, rgba(139, 92, 246, 0.3) 0%, rgba(16, 64, 130, 0.88) 100%);
-  border-color: #c084fc;
-  box-shadow: 0 8px 22px rgba(139, 92, 246, 0.26);
-}
-
-.myslt-kpi-eyebrow {
-  font-size: 0.69rem;
+.myslt-header-lbl {
+  font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: #93c5fd;
 }
 
-.myslt-usage-kpi.addon .myslt-kpi-eyebrow {
-  color: #d8b4fe;
-}
-
-.myslt-kpi-val {
-  font-family: var(--font-display);
-  font-size: 1.32rem;
-  font-weight: 800;
+.myslt-header-item strong {
   color: #ffffff;
-  line-height: 1.15;
-}
-
-.myslt-kpi-val span {
-  font-size: 0.84rem;
   font-weight: 700;
-  color: #bae6fd;
-}
-
-.myslt-kpi-sub {
-  font-size: 0.74rem;
-  color: rgba(226, 240, 255, 0.82);
-}
-
-.myslt-pkg-box {
-  background: rgba(16, 64, 130, 0.72);
-  border: 1px solid rgba(86, 172, 255, 0.3);
-  border-radius: 12px;
-  padding: 0.85rem 1.05rem;
-  font-size: 0.84rem;
-  line-height: 1.6;
-  color: #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.myslt-pkg-box strong {
-  color: #ffffff;
 }
 
 .myslt-active-tag {
   display: inline-block;
-  padding: 1px 9px;
+  padding: 2px 9px;
   border-radius: 999px;
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   font-weight: 700;
   background: rgba(36, 180, 87, 0.25);
   color: #86efac;
@@ -3211,44 +3157,54 @@ body,
   transform: translateY(-1px);
 }
 
-.myslt-quick-tiles {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.65rem;
+.myslt-services-card {
+  background: rgba(13, 53, 112, 0.78);
+  border: 1px solid rgba(80, 168, 252, 0.26);
+  border-radius: 14px;
+  padding: 0.95rem 1rem;
   flex: 1;
-}
-
-.myslt-qtile {
-  background: linear-gradient(160deg, #1754a5 0%, #114184 100%);
-  border: 1px solid rgba(86, 172, 255, 0.32);
-  border-radius: 12px;
-  padding: 0.9rem 0.65rem;
-  color: #dcebff;
-  cursor: pointer;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  transition: background 0.18s ease, transform 0.16s ease, border-color 0.18s ease;
+  gap: 0.65rem;
 }
 
-.myslt-qtile:hover {
-  background: linear-gradient(160deg, #0099ff 0%, #0072db 100%);
-  border-color: #7dd3fc;
+.myslt-services-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93c5fd;
+}
+
+.myslt-services-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.myslt-service-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 10px;
+  background: rgba(6, 33, 71, 0.52);
+  border: 1px solid rgba(96, 178, 255, 0.2);
+  font-size: 0.8rem;
   color: #ffffff;
-  transform: translateY(-2px);
+}
+
+.myslt-service-sub {
+  font-size: 0.72rem;
+  color: #bcd7f5;
+  margin-top: 1px;
 }
 
 @media (max-width: 960px) {
-  .myslt-top-strip {
-    grid-template-columns: 1fr 1fr;
-  }
-  .myslt-pkg-box {
-    grid-column: 1 / -1;
-  }
   .myslt-main-grid {
     grid-template-columns: 1fr;
   }

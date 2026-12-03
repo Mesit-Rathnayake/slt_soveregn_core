@@ -1866,32 +1866,36 @@ def test_otp_auth_rules_attempts_lockout_cooldown_and_contact_preview():
     assert len(vas_items) == 2
     assert sorted(b["limit"] for b in vas_items) == [20.0, 30.0]
 
-    # 8. Main package inside usageDetails list must NEVER steal Data Add-On category or wipe out VAS/ExtraGB/Free summaries
+    # 8. Main package inside my_package_info.usageDetails (even when named "Any Time" / "Standard") must NEVER leak into Data Add-On
     real_slt_gb = {
+        "status": "Throttled",
         "package_name": "4G_LTE HBB Anytime 115GB",
         "my_package_summary": {"limit": "115.0", "used": "115.0", "volume_unit": "GB"},
         "my_package_info": {
             "package_name": "4G_LTE HBB Anytime 115GB",
             "usageDetails": [
-                {"name": "4G_LTE HBB Anytime 115GB", "limit": "115.0", "used": "115.0", "expiry_date": "15-Dec", "volume_unit": "GB"}
+                {"name": "Any Time", "limit": "115.0", "used": "115.0", "expiry_date": "15-Dec", "volume_unit": "GB"}
             ],
         },
         "vas_data_summary": {"limit": "50.0", "used": "2.2", "volume_unit": "GB"},
         "extra_gb_data_summary": {"limit": "72.0", "used": "72.0", "volume_unit": "GB"},
+        "bonus_data_summary": {"limit": None, "used": None, "volume_unit": None},
         "free_data_summary": {"limit": "0.0", "used": "47.0", "volume_unit": "GB"},
     }
     parsed_real = gw._parse_data_buckets(real_slt_gb, main_pkg_name="4G LTE HBB Anytime 115GB")
     cats = [b["category"] for b in parsed_real]
-    assert parsed_real[0]["category"] == "Main Package"
+    assert cats == ["Main Package", "Extra GB", "Data Add-On", "Free Data"]
+    assert parsed_real[0]["name"] == "4G LTE HBB Anytime 115GB"
     assert parsed_real[0]["expiry_date"] == "15-Dec"
-    assert "Data Add-On" in cats
     addon_item = next(b for b in parsed_real if b["category"] == "Data Add-On")
     assert addon_item["name"] == "Add-Ons Data"
     assert addon_item["used"] == 2.2
     assert addon_item["remaining"] == 47.8
     assert addon_item["limit"] == 50.0
-    assert "Extra GB" in cats
-    assert "Free Data" in cats
+    free_item = next(b for b in parsed_real if b["category"] == "Free Data")
+    assert free_item["uncapped"] is True
+    assert free_item["limit"] == 0.0
+    assert free_item["used"] == 47.0
 
     # 9. Non-primary add-on packs inside usage arrays without 'vas' in their title are preserved as Data Add-On
     nested_addons_gb = {

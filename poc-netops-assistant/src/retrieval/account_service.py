@@ -786,54 +786,57 @@ class SLTCustomerAccountGateway:
     @classmethod
     def _parse_data_buckets(cls, gb_payload, main_pkg_name: str = "") -> list[dict]:
         """
-        Recursively extracts EVERY individual data usage bucket from SLT's `show_gb_balance` payload:
-        Main Package (primary), plus individual Extra GB, Data Add-On / VAS, Bonus Data, and Free Data packs.
-        Automatically prefers individual add-on entries (e.g. 30 GB + 20 GB separately) over combined
-        aggregate summaries (e.g. 50 GB total), while NEVER dropping summaries if individual items aren't returned.
+        Deterministically parses SLT's `show_gb_balance` payload by explicit top-level MySLT section keys
+        (`my_package_summary`/`my_package_info`, `extra_gb_data_summary`, `bonus_data_summary`,
+        `vas_data_summary`/`vas_data`, `free_data_summary`) so categories can NEVER be shuffled or cross-contaminated.
         """
+        if not isinstance(gb_payload, (dict, list)):
+            return []
+
+        root = gb_payload
+        while isinstance(root, dict) and len(root) <= 3:
+            inner = root.get("data") or root.get("usage_summary") or root.get("result") or root.get("dataBundle")
+            if isinstance(inner, dict):
+                root = inner
+            else:
+                break
+
         raw_buckets: list[dict] = []
         seen_keys: set[tuple] = set()
         norm_main = re.sub(r"[^a-z0-9]+", "", str(main_pkg_name or "").lower())
 
-        def _label_from_key(raw_key: str, item_name: str = "", from_list: bool = False) -> str:
+        def _route_top_key(top_key: str) -> str | None:
+            tk = re.sub(r"free_?unit\w*", "", top_key.lower())
+            if any(w in tk for w in ("my_package", "mypackage", "main_package", "base_package")) or tk in ("usagedetails", "usage_details"):
+                return "Main Package"
+            if any(w in tk for w in ("extra_gb", "extragb", "extra", "topup", "top_up")):
+                return "Extra GB"
+            if any(w in tk for w in ("bonus", "loyalty", "gift")):
+                return "Bonus Data"
+            if any(w in tk for w in ("vas", "addon", "add_on", "add-on", "addons", "add_ons", "bundle", "bbvas")):
+                return "Data Add-On"
+            if any(w in tk for w in ("free", "night", "happy", "midnight")):
+                return "Free Data"
+            return None
+
+        def _fallback_category(raw_key: str, item_name: str = "", from_list: bool = False) -> str:
             n_norm = re.sub(r"[^a-z0-9]+", "", item_name.lower())
             if norm_main and n_norm and (n_norm == norm_main or norm_main in n_norm):
                 return "Main Package"
-            k = re.sub(r"free_?unit\w*", "", raw_key.lower())
-            if any(w in k for w in ("extra", "topup", "top up", "top_up", "extragb")):
-                return "Extra GB"
-            if any(w in k for w in ("bonus", "loyalty", "gift")):
-                return "Bonus Data"
-            if any(w in k for w in (
-                "vas", "addon", "add-on", "add on", "add_on", "addons", "add_ons", "bundle", "bbvas",
-                "youtube", "zoom", "gaming", "messenger", "lms", "netflix", "meet", "work", "study",
-                "learn", "social", "tiktok", "whatsapp", "instagram", "facebook", "entertainment",
-                "stream", "video", "7xfun", "7x", "peotvgo", "peo mobile", "kaspersky", "duthaya",
-                "kimaki", "storage", "teams", "spotify", "viber", "telegram", "roole", "flick", "edu",
-            )):
-                return "Data Add-On"
-            if any(w in k for w in ("free", "happy", "midnight", "promo", "night_data", "night data")):
-                return "Free Data"
-            # Explicit primary/base package container keys (only when not a secondary list item)
-            pk = raw_key.lower().replace(item_name.lower(), "").strip()
-            if any(w in pk for w in ("my_package", "my package", "mypackage", "base_package", "primary")):
-                if not from_list or not norm_main:
-                    return "Main Package"
-            # Non-main items inside usage/package arrays default to Data Add-On so add-on packs (incl. "Anytime 20GB") are never dropped
-            if from_list and k.strip() and not pk.startswith("main_package"):
-                return "Data Add-On"
-            return "Main Package"
+            return cls._addon_category(f"{raw_key} {item_name}") if not from_list else (
+                cls._addon_category(f"{raw_key} {item_name}")
+                if cls._addon_category(f"{raw_key} {item_name}") != "Main Package"
+                else "Data Add-On"
+            )
 
         def _is_summary_key(raw_key: str, d: dict) -> bool:
             k = raw_key.lower()
             if any(w in k for w in ("summary", "total", "aggregate", "overall")):
                 return True
             name_val = str(d.get("name") or d.get("package_name") or "").lower()
-            if any(w in name_val for w in ("summary", "total add", "all add", "combined")):
-                return True
-            return False
+            return any(w in name_val for w in ("summary", "total add", "all add", "combined"))
 
-        def _extract_one(d: dict, parent_key: str, from_list: bool = False) -> dict | None:
+        def _extract_one(d: dict, parent_key: str, locked_cat: str | None, from_list: bool = False) -> dict | None:
             metric_keys = (
                 "limit", "used", "remaining", "remaining_gb", "total_gb", "used_gb",
                 "volume", "package_limit", "available", "available_gb", "percentage",
@@ -864,13 +867,6 @@ class SLTCustomerAccountGateway:
             else:
                 rem_v = 0.0
 
-            if limit_v == 0.0 and (used_v > 0 or rem_v > 0):
-                limit_v = round(used_v + rem_v, 2)
-
-            if limit_v == 0.0 and used_v == 0.0 and rem_v == 0.0:
-                return None
-
-            unit = "GB"
             name = str(
                 d.get("name")
                 or d.get("package_name")
@@ -883,16 +879,20 @@ class SLTCustomerAccountGateway:
                 or parent_key.replace("_", " ").title()
                 or "Data Quota"
             ).strip()
-            category = _label_from_key(f"{parent_key} {name}", item_name=name, from_list=from_list)
+            category = locked_cat or _fallback_category(parent_key, item_name=name, from_list=from_list)
+
+            # Free Data on MySLT often delivers limit="0.0", used="47.0" (unmetered promo/night usage)
+            uncapped = False
+            if category == "Free Data" and limit_v == 0.0 and used_v > 0 and rem_raw is None:
+                uncapped = True
+            elif limit_v == 0.0 and (used_v > 0 or rem_v > 0):
+                limit_v = round(used_v + rem_v, 2)
+
+            if limit_v == 0.0 and used_v == 0.0 and rem_v == 0.0:
+                return None
+
             expiry = str(d.get("expiry_date") or d.get("expiryDate") or d.get("expire_date") or d.get("validity") or "").strip()
-            pct = (
-                cls._safe_float(d.get("percentage"), -1.0)
-                if d.get("percentage") is not None
-                else (round((rem_v / limit_v) * 100, 1) if limit_v > 0 else 0.0)
-            )
-            # Some SLT APIs return `percentage` as % remaining, others as % used; normalize from rem/limit when available
-            if limit_v > 0:
-                pct = round((rem_v / limit_v) * 100, 1)
+            pct = round((rem_v / limit_v) * 100, 1) if limit_v > 0 else 0.0
 
             sig = (category, name.lower(), round(limit_v, 2), round(used_v, 2), round(rem_v, 2), expiry)
             if sig in seen_keys:
@@ -904,34 +904,41 @@ class SLTCustomerAccountGateway:
                 "used": round(used_v, 2),
                 "remaining": round(rem_v, 2),
                 "limit": round(limit_v, 2),
-                "unit": unit,
+                "unit": "GB",
                 "percentage": max(0.0, min(100.0, round(pct, 1))),
                 "expiry_date": expiry,
+                "uncapped": uncapped,
                 "_is_summary": (not from_list) and _is_summary_key(parent_key, d),
                 "_from_list": from_list,
             }
 
-        def _walk(node, parent_key: str = "", from_list: bool = False) -> int:
-            added_here = 0
+        def _walk_section(node, parent_key: str, locked_cat: str | None, from_list: bool = False) -> None:
             if isinstance(node, dict):
-                b = _extract_one(node, parent_key, from_list=from_list)
+                b = _extract_one(node, parent_key, locked_cat=locked_cat, from_list=from_list)
                 if b:
                     raw_buckets.append(b)
-                    added_here += 1
                 for k, v in node.items():
                     if isinstance(v, (dict, list)):
-                        next_key = f"{parent_key} {k}" if parent_key and parent_key != "main_package" else k
-                        added_here += _walk(v, next_key, from_list=from_list or isinstance(v, list))
+                        next_cat = locked_cat or _route_top_key(k)
+                        next_key = f"{parent_key} {k}".strip() if parent_key else k
+                        _walk_section(v, next_key, locked_cat=next_cat, from_list=from_list or isinstance(v, list))
             elif isinstance(node, list):
                 for item in node:
                     if isinstance(item, (dict, list)):
-                        added_here += _walk(item, parent_key, from_list=True)
-            return added_here
+                        _walk_section(item, parent_key, locked_cat=locked_cat, from_list=True)
 
-        _walk(gb_payload, "main_package", from_list=False)
+        if isinstance(root, dict):
+            # Extract flat root metrics only if root itself is a flat single-bucket dict
+            root_b = _extract_one(root, "main_package", locked_cat="Main Package", from_list=False)
+            if root_b:
+                raw_buckets.append(root_b)
+            for top_k, top_v in root.items():
+                if isinstance(top_v, (dict, list)):
+                    sec_cat = _route_top_key(top_k)
+                    _walk_section(top_v, top_k, locked_cat=sec_cat, from_list=isinstance(top_v, list))
+        elif isinstance(root, list):
+            _walk_section(root, "", locked_cat=None, from_list=True)
 
-        # Deduplicate aggregate summaries whenever individual items exist in the SAME category
-        # (e.g., drop a combined 50 GB add-on summary when individual 30 GB + 20 GB add-ons are present)
         by_cat: dict[str, list[dict]] = {}
         for b in raw_buckets:
             by_cat.setdefault(b["category"], []).append(b)
@@ -940,15 +947,20 @@ class SLTCustomerAccountGateway:
         for cat, items in by_cat.items():
             individuals = [x for x in items if x["_from_list"] and not x["_is_summary"]]
             if cat == "Main Package":
-                # Keep one primary Main Package entry (prefer the detailed entry with expiry date if present)
-                items_sorted = sorted(items, key=lambda x: (bool(x.get("expiry_date")), x["limit"]), reverse=True)
-                kept = [items_sorted[0]]
+                # Prefer my_package_summary total limit, enriched with expiry_date from my_package_info.usageDetails
+                best_expiry = next((x["expiry_date"] for x in items if x.get("expiry_date")), "")
+                summaries = [x for x in items if not x["_from_list"]]
+                primary_cand = sorted(summaries or items, key=lambda x: x["limit"], reverse=True)[0]
+                if best_expiry and not primary_cand.get("expiry_date"):
+                    primary_cand["expiry_date"] = best_expiry
+                if main_pkg_name and main_pkg_name != "SLTMobitel Active Plan":
+                    primary_cand["name"] = main_pkg_name
+                kept = [primary_cand]
             elif len(individuals) >= 1 and len(individuals) < len(items):
                 kept = individuals
             else:
                 kept = items
 
-            # Also drop any non-primary aggregate item whose limit equals the exact sum of 2+ other items in the same category
             if cat != "Main Package" and len(kept) >= 3:
                 filtered = []
                 for idx, cand in enumerate(kept):
@@ -961,7 +973,7 @@ class SLTCustomerAccountGateway:
 
             final_buckets.extend(kept)
 
-        # Order matching official MySLT portal: Main Package, Extra GB, Bonus Data, Add-Ons Data, Free Data
+        # Canonical MySLT portal order: Main Package, Extra GB, Bonus Data, Add-Ons Data, Free Data
         cat_order = {"Main Package": 0, "Extra GB": 1, "Bonus Data": 2, "Data Add-On": 3, "Free Data": 4}
         final_buckets.sort(key=lambda x: (cat_order.get(x["category"], 9), -x["limit"]))
 
@@ -988,6 +1000,7 @@ class SLTCustomerAccountGateway:
                 "unit": b["unit"],
                 "percentage": b["percentage"],
                 "expiry_date": b["expiry_date"],
+                "uncapped": bool(b.get("uncapped", False)),
                 "is_primary": idx == 0,
                 "is_summary": bool(b["_is_summary"]) or "summary" in b["name"].lower(),
             })
@@ -1157,8 +1170,9 @@ class SLTCustomerAccountGateway:
 
     @classmethod
     def _parse_active_services(cls, svc_payload) -> list[dict]:
-        """Extracts Broadband, Voice, and PEOTV services from `show_service_detail`."""
+        """Extracts deduplicated Broadband, Voice, and PEOTV services from `show_service_detail`."""
         services: list[dict] = []
+        seen_svc: set[tuple] = set()
         if not isinstance(svc_payload, dict):
             return services
         mapping = [
@@ -1170,20 +1184,32 @@ class SLTCustomerAccountGateway:
             ("peotv", "PEOTV"),
         ]
 
+        def _add_svc(label: str, sid: str, name: str, status: str):
+            key = (label, sid.strip(), name.strip().lower())
+            if key in seen_svc:
+                return
+            seen_svc.add(key)
+            services.append({
+                "type": label,
+                "service_id": sid.strip(),
+                "name": name.replace("_", " ").strip(),
+                "status": status.strip(),
+            })
+
         def _scan(d: dict):
             for key, label in mapping:
                 items = d.get(key)
                 if isinstance(items, list):
                     for it in items:
                         if isinstance(it, dict):
-                            services.append({
-                                "type": label,
-                                "service_id": str(it.get("serviceID") or it.get("serviceId") or it.get("service_id") or it.get("id") or ""),
-                                "name": str(it.get("packageName") or it.get("serviceName") or it.get("productName") or it.get("name") or label),
-                                "status": str(it.get("serviceStatus") or it.get("status") or "ACTIVE"),
-                            })
+                            _add_svc(
+                                label,
+                                str(it.get("serviceID") or it.get("serviceId") or it.get("service_id") or it.get("id") or ""),
+                                str(it.get("packageName") or it.get("serviceName") or it.get("productName") or it.get("name") or label),
+                                str(it.get("serviceStatus") or it.get("status") or "ACTIVE"),
+                            )
                         elif isinstance(it, str) and it.strip():
-                            services.append({"type": label, "service_id": it.strip(), "name": label, "status": "ACTIVE"})
+                            _add_svc(label, it.strip(), label, "ACTIVE")
             for v in d.values():
                 if isinstance(v, dict):
                     _scan(v)
@@ -1322,28 +1348,24 @@ class SLTCustomerAccountGateway:
             fallback_sub = self._lookup_subscriber_record(digits)
             seg, cat = fallback_sub["service_segment"], fallback_sub["service_category"]
 
-        # Parse ALL data buckets (Main Package, Extra GB, Bonus Data, Add-Ons Data, Free Data)
+        # Parse ALL data buckets deterministically from `show_gb_balance`
         data_buckets = self._parse_data_buckets(gb, main_pkg_name=pkg_name)
+        speed_status = self._extract_mcp_str(gb, "status", "speed_status", "speedStatus")
 
-        # For LTE connections, optionally inspect show_lte_purchased_packages (never pass `svc` to pack parser)
+        # `show_lte_purchased_packages` is strictly an LTE PREPAID tool — never call on Postpaid broadband/LTE
         lte_pkgs_raw = {}
-        if "lte" in svc_blob or "4g" in svc_blob or "prepaid" in svc_blob:
-            lte_candidates = []
+        if "prepaid" in svc_blob or (not data_buckets and ("lte" in svc_blob or "4g" in svc_blob)):
             sub_id_str = self._extract_mcp_str(auth_data or {}, "subscriber_id", "subscriberId") or self._extract_mcp_str(svc, "subscriberId", "subscriber_id")
-            if sub_id_str and re.fullmatch(r"\d{10,12}", sub_id_str):
-                lte_candidates.append(sub_id_str)
-            elif digits.startswith("0") and len(digits) == 10:
-                lte_candidates.append("94" + digits[1:])
-            else:
-                lte_candidates.append(digits)
-
-            for cand_no in list(dict.fromkeys(lte_candidates))[:1]:
-                lte_res = self.remote_mcp.call_tool("show_lte_purchased_packages", {"telephone_no": cand_no}, timeout=6.0)
-                if lte_res.get("ok") and lte_res.get("data"):
-                    cand_data = lte_res.get("data")
-                    if not (isinstance(cand_data, dict) and (cand_data.get("error") or cand_data.get("isSuccess") is False)):
-                        lte_pkgs_raw = cand_data
-                        break
+            cand_no = (
+                sub_id_str
+                if (sub_id_str and re.fullmatch(r"\d{10,12}", sub_id_str))
+                else (("94" + digits[1:]) if (digits.startswith("0") and len(digits) == 10) else digits)
+            )
+            lte_res = self.remote_mcp.call_tool("show_lte_purchased_packages", {"telephone_no": cand_no}, timeout=6.0)
+            if lte_res.get("ok") and lte_res.get("data"):
+                cand_data = lte_res.get("data")
+                if not (isinstance(cand_data, dict) and (cand_data.get("error") or cand_data.get("isSuccess") is False)):
+                    lte_pkgs_raw = cand_data
 
         if lte_pkgs_raw:
             individual_packs = self._parse_individual_packs(lte_pkgs_raw)
@@ -1375,13 +1397,18 @@ class SLTCustomerAccountGateway:
             data_remaining = self._safe_float(rem_str, max(0.0, round(data_total - used_val, 2))) if rem_str else max(0.0, round(data_total - used_val, 2))
             quota_unit = self._extract_mcp_str(gb, "volume_unit", "unit") or "GB"
 
-        # Billing KPIs from show_last_payment + show_bill_history
-        outstanding = self._safe_float(
-            self._extract_mcp_str(pay, "outstandingBalance", "outstanding_balance", "billAmount", "bill_amount"), 0.0
+        # Billing KPIs from show_last_payment + show_bill_history (preserve explicit 0.0 or negative credit balances!)
+        outstanding_str = self._extract_mcp_str(pay, "outstandingBalance", "outstanding_balance")
+        bill_amount_str = self._extract_mcp_str(pay, "billAmount", "bill_amount")
+        bill_amount = self._safe_float(bill_amount_str, 0.0) if bill_amount_str != "" else (
+            bill_cycles[0].get("bill_value", 0.0) if bill_cycles else 0.0
         )
-        bill_amount = self._safe_float(
-            self._extract_mcp_str(pay, "billAmount", "bill_amount"), 0.0
-        )
+        if outstanding_str != "":
+            outstanding = self._safe_float(outstanding_str, 0.0)
+        elif bill_cycles and bill_cycles[0].get("outstanding") is not None:
+            outstanding = float(bill_cycles[0].get("outstanding", 0.0))
+        else:
+            outstanding = bill_amount
         last_payment_amount = self._safe_float(
             self._extract_mcp_str(pay, "lastPaymentAmount", "last_payment_amount", "paymentAmount"), 0.0
         )
@@ -1389,10 +1416,6 @@ class SLTCustomerAccountGateway:
             self._extract_mcp_str(pay, "lastBilledDate", "last_billed_date", "dueDate", "billDate")
             or (bill_cycles[0]["bill_month"] if bill_cycles else "Current Cycle")
         )
-        if outstanding == 0.0 and bill_cycles:
-            outstanding = bill_cycles[0].get("outstanding", 0.0) or bill_cycles[0].get("bill_value", 0.0)
-        if bill_amount == 0.0 and bill_cycles:
-            bill_amount = bill_cycles[0].get("bill_value", 0.0)
 
         # Normalize fault list
         fault_items = []
@@ -1462,6 +1485,7 @@ class SLTCustomerAccountGateway:
             "signal_metric_label": "Account Verification",
             "signal_metric_value": "Verified via MySLT",
             "optical_rx_power_dbm": 0.0,
+            "speed_status": speed_status,
             "data_buckets": data_buckets,
             "active_services": active_services,
             "billing_summary": {

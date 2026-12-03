@@ -40,7 +40,15 @@ function themeFor(category) {
 
 let gaugeIdSeq = 0;
 
-function DonutRing({ pct = 0, size = 224, strokeWidth = 18, from = '#0099ff', to = '#22d3ee' }) {
+function DonutRing({
+  pct = 0,
+  size = 224,
+  strokeWidth = 18,
+  from = '#0099ff',
+  to = '#22d3ee',
+  centerTop = null,
+  centerSub = 'REMAINING',
+}) {
   const [gid] = useState(() => `myslt-ring-${++gaugeIdSeq}`);
   const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
   const r = (size - strokeWidth) / 2;
@@ -86,8 +94,10 @@ function DonutRing({ pct = 0, size = 224, strokeWidth = 18, from = '#0099ff', to
         </g>
       </svg>
       <div className="myslt-donut-center">
-        <div className="myslt-donut-pct">{Math.round(safePct)}%</div>
-        <div className="myslt-donut-lbl">REMAINING</div>
+        <div className="myslt-donut-pct" style={centerTop ? { fontSize: '1.65rem' } : undefined}>
+          {centerTop !== null ? centerTop : `${Math.round(safePct)}%`}
+        </div>
+        <div className="myslt-donut-lbl">{centerSub}</div>
       </div>
     </div>
   );
@@ -398,22 +408,22 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
     buildCategorySlot('Free Data', 'Free Data'),
   ];
 
-  const addonSlotIdx = 3;
-  const addonBucket = allBuckets[addonSlotIdx];
   const safeSelectedIdx =
     pinnedBucketIdx !== null && pinnedBucketIdx >= 0 && pinnedBucketIdx < allBuckets.length
       ? pinnedBucketIdx
       : 0;
   const activeBucket = allBuckets[safeSelectedIdx] || allBuckets[0];
-  const activePct =
-    activeBucket.limit > 0
+  const activePct = activeBucket.uncapped
+    ? 100
+    : activeBucket.limit > 0
       ? Math.min(100, Math.max(0, (Number(activeBucket.remaining) / Number(activeBucket.limit)) * 100))
       : 0;
   const activeTheme = themeFor(activeBucket.category);
   const extraGbRemaining = Number(allBuckets[1]?.remaining || 0);
-  const anytimeRemaining = Number(primaryBucket.remaining || 0) + extraGbRemaining;
-  const anytimeLimit = Number(primaryBucket.limit || 0) + Number(allBuckets[1]?.limit || 0);
-  const isThrottled = Number(primaryBucket.remaining || 0) <= 0 && extraGbRemaining <= 0;
+  const upstreamSpeed = String(profile?.speed_status || '').trim().toLowerCase();
+  const isThrottled = upstreamSpeed
+    ? upstreamSpeed.includes('throttl')
+    : Number(primaryBucket.remaining || 0) <= 0 && extraGbRemaining <= 0;
   const planTitle =
     typeof profile?.subscribed_package === 'string' && !profile.subscribed_package.trim().startsWith('{')
       ? profile.subscribed_package.split('(')[0].replace(/_/g, ' ').trim()
@@ -422,6 +432,8 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
   const isCreditBalance = rawBalance < 0;
   const activeServices = Array.isArray(profile?.active_services) ? profile.active_services : [];
   const billCycles = Array.isArray(profile?.billing_summary?.cycles) ? profile.billing_summary.cycles : [];
+  const currentTickets = Array.isArray(profile?.current_tickets) ? profile.current_tickets : [];
+  const previousTickets = Array.isArray(profile?.previous_tickets) ? profile.previous_tickets : [];
   const toggleDrawer = (key) => setOpenDrawer((prev) => (prev === key ? null : key));
 
   return (
@@ -461,53 +473,25 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
       {/* MySLT Reference Dashboard Shell */}
       {subTab === 'overview' && profile && (
         <div className="myslt-shell">
-          {/* Top Package Status + Read-Only Usage KPI Strip (No Upsell Buttons) */}
-          <div className="myslt-top-strip">
-            <div className="myslt-pkg-box">
-              <div><strong>Package :</strong> {planTitle}</div>
-              <div>
-                <strong>Status :</strong>{' '}
-                <span className="myslt-active-tag">{profile.connection_status}</span>
-              </div>
-              <div>
-                <strong>Account :</strong> <code>{profile.account_id}</code> · {profile.customer_name}
-              </div>
+          {/* Clean Single-Row Package & Subscriber Header */}
+          <div className="myslt-header-bar">
+            <div className="myslt-header-item">
+              <span className="myslt-header-lbl">Package</span>
+              <strong>{planTitle}</strong>
             </div>
-
-            <button
-              type="button"
-              className={`myslt-usage-kpi ${safeSelectedIdx === 0 ? 'selected' : ''}`}
-              onClick={() => setPinnedBucketIdx(0)}
-            >
-              <span className="myslt-kpi-eyebrow">Base + Extra GB Remaining</span>
-              <strong className="myslt-kpi-val">
-                {anytimeRemaining.toFixed(1)} <span>GB</span>
-              </strong>
-              <span className="myslt-kpi-sub">
-                of {anytimeLimit.toFixed(1)} GB allocated
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`myslt-usage-kpi addon ${safeSelectedIdx === addonSlotIdx ? 'selected' : ''}`}
-              onClick={() => setPinnedBucketIdx(addonSlotIdx)}
-            >
-              <span className="myslt-kpi-eyebrow">Add-Ons Data Remaining</span>
-              <strong className="myslt-kpi-val">
-                {addonBucket.is_na ? 'N/A' : <>{Number(addonBucket.remaining || 0).toFixed(1)} <span>{addonBucket.unit}</span></>}
-              </strong>
-              <span className="myslt-kpi-sub">
-                {addonBucket.is_na
-                  ? 'No active add-on packs'
-                  : `${Number(addonBucket.used || 0).toFixed(1)} used of ${Number(addonBucket.limit || 0).toFixed(1)} ${addonBucket.unit}`}
-              </span>
-            </button>
+            <div className="myslt-header-item">
+              <span className="myslt-header-lbl">Status</span>
+              <span className="myslt-active-tag">{profile.connection_status}</span>
+            </div>
+            <div className="myslt-header-item">
+              <span className="myslt-header-lbl">Account &amp; Connection</span>
+              <span><code>{profile.account_id}</code> · {profile.customer_name}</span>
+            </div>
           </div>
 
           {/* 3-Column MySLT Usage + Billing Grid */}
           <div className="myslt-main-grid">
-            {/* Left Vertical Quota Selector Stack (All 5 Canonical MySLT Categories) */}
+            {/* Left Vertical Quota Selector Stack (5 Canonical MySLT Categories in Exact Order) */}
             <div className="myslt-quota-tabs" role="tablist" aria-label="Data quota categories">
               {allBuckets.map((b, idx) => {
                 const selected = safeSelectedIdx === idx;
@@ -553,12 +537,33 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                 strokeWidth={18}
                 from={safeSelectedIdx === 0 ? '#0099ff' : activeTheme.from}
                 to={safeSelectedIdx === 0 ? '#22d3ee' : activeTheme.to}
+                centerTop={
+                  activeBucket.is_na
+                    ? 'N/A'
+                    : activeBucket.uncapped
+                      ? `${Number(activeBucket.used || 0).toFixed(1)} ${activeBucket.unit}`
+                      : null
+                }
+                centerSub={
+                  activeBucket.is_na
+                    ? 'NO QUOTA'
+                    : activeBucket.uncapped
+                      ? 'FREE DATA USED'
+                      : 'REMAINING'
+                }
               />
 
               {activeBucket.is_na ? (
                 <>
                   <div className="myslt-used-headline">NO ACTIVE {(activeBucket.tabLabel || 'QUOTA').toUpperCase()}</div>
-                  <div className="myslt-rem-sub">No allocation recorded for the current billing cycle</div>
+                  <div className="myslt-rem-sub">No allocation recorded for this billing cycle</div>
+                </>
+              ) : activeBucket.uncapped ? (
+                <>
+                  <div className="myslt-used-headline">
+                    {Number(activeBucket.used || 0).toFixed(1)} {activeBucket.unit} FREE DATA CONSUMED
+                  </div>
+                  <div className="myslt-rem-sub">Unmetered promotional / off-peak usage</div>
                 </>
               ) : (
                 <>
@@ -596,7 +601,7 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
               )}
             </div>
 
-            {/* Right Sidebar: Signature MySLT Green Billing Card + Quick Tiles */}
+            {/* Right Column: Billing Card + Active Services (Zero Clutter) */}
             <div className="myslt-side-col">
               <div className="myslt-bill-card">
                 <div className="myslt-bill-row">
@@ -612,211 +617,174 @@ export default function AccountTicketsView({ userRole, accountNumber, serviceSeg
                     Last Paid: Rs. {Number(profile.last_payment_rs).toLocaleString()} · {profile.bill_due_date}
                   </div>
                 )}
-                <div className="myslt-bill-actions">
-                  <button
-                    type="button"
-                    className="myslt-bill-btn"
-                    onClick={() => toggleDrawer('billing')}
-                  >
-                    Bill History
-                  </button>
-                  <button
-                    type="button"
-                    className="myslt-bill-btn"
-                    onClick={() => toggleDrawer('services')}
-                  >
-                    Services ({activeServices.length || 1})
-                  </button>
-                </div>
+                {billCycles.length > 0 && (
+                  <div className="myslt-bill-actions" style={{ gridTemplateColumns: '1fr' }}>
+                    <button
+                      type="button"
+                      className="myslt-bill-btn"
+                      onClick={() => toggleDrawer('billing')}
+                    >
+                      {openDrawer === 'billing' ? 'Hide Bill History' : 'Bill History'}
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="myslt-quick-tiles">
-                <button type="button" className="myslt-qtile" onClick={() => toggleDrawer('billing')}>
-                  <Receipt size={20} />
-                  <span>Bills</span>
-                </button>
-                <button type="button" className="myslt-qtile" onClick={() => setSubTab('report')}>
-                  <Wrench size={20} />
-                  <span>Complaints</span>
-                </button>
-                <button type="button" className="myslt-qtile" onClick={() => setPinnedBucketIdx(addonSlotIdx)}>
-                  <Database size={20} />
-                  <span>Add-Ons Usage</span>
-                </button>
-                <button type="button" className="myslt-qtile" onClick={() => setSubTab('track')}>
-                  <Search size={20} />
-                  <span>Track Ticket</span>
-                </button>
+              <div className="myslt-services-card">
+                <div className="myslt-services-head">
+                  <Layers size={15} /> Active Services
+                </div>
+                {activeServices.length > 0 ? (
+                  <div className="myslt-services-list">
+                    {activeServices.slice(0, 4).map((s, idx) => (
+                      <div key={`${s.service_id}-${idx}`} className="myslt-service-row">
+                        <div>
+                          <strong>{s.type}</strong>
+                          <div className="myslt-service-sub">{s.name}</div>
+                        </div>
+                        <span className="myslt-active-tag">{s.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="myslt-service-row">
+                    <div>
+                      <strong>{profile.service_segment}</strong>
+                      <div className="myslt-service-sub">{planTitle}</div>
+                    </div>
+                    <span className="myslt-active-tag">{profile.connection_status}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* TIER 3: Progressive-Disclosure Glass Drawers (Billing History & Active Services Only) */}
-      {subTab === 'overview' && profile && (billCycles.length > 0 || activeServices.length > 0) && (
+      {/* Bill History Drawer (Opened on Demand from Billing Card) */}
+      {subTab === 'overview' && profile && billCycles.length > 0 && openDrawer === 'billing' && (
         <div className="glass-drawer-stack">
-          {billCycles.length > 0 && (
-            <div className={`glass-drawer-card ${openDrawer === 'billing' ? 'open' : ''}`}>
-              <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('billing')}>
-                <span className="glass-drawer-title">
-                  <Receipt size={16} /> Billing History &amp; Payments
-                  <span className="glass-count-pill">{billCycles.length} cycles</span>
-                </span>
-                {openDrawer === 'billing' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
-              {openDrawer === 'billing' && (
-                <div className="glass-drawer-body">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Bill Month</th>
-                        <th>Bill Value (Rs.)</th>
-                        <th>Payments (Rs.)</th>
-                        <th>Outstanding (Rs.)</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {billCycles.map((c, idx) => (
-                        <tr key={`${c.bill_month}-${idx}`}>
-                          <td><strong>{c.bill_month}</strong></td>
-                          <td>Rs. {Number(c.bill_value || 0).toLocaleString()}</td>
-                          <td style={{ color: '#50b848', fontWeight: 600 }}>Rs. {Number(c.payments || 0).toLocaleString()}</td>
-                          <td>Rs. {Number(c.outstanding || 0).toLocaleString()}</td>
-                          <td><code>{c.bill_code || '—'}</code></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+          <div className="glass-drawer-card open">
+            <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('billing')}>
+              <span className="glass-drawer-title">
+                <Receipt size={16} /> Billing History &amp; Payments
+                <span className="glass-count-pill">{billCycles.length} cycles</span>
+              </span>
+              <ChevronUp size={16} />
+            </button>
+            <div className="glass-drawer-body">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Bill Month</th>
+                    <th>Bill Value (Rs.)</th>
+                    <th>Payments (Rs.)</th>
+                    <th>Outstanding (Rs.)</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {billCycles.map((c, idx) => (
+                    <tr key={`${c.bill_month}-${idx}`}>
+                      <td><strong>{c.bill_month}</strong></td>
+                      <td>Rs. {Number(c.bill_value || 0).toLocaleString()}</td>
+                      <td style={{ color: '#50b848', fontWeight: 600 }}>Rs. {Number(c.payments || 0).toLocaleString()}</td>
+                      <td>Rs. {Number(c.outstanding || 0).toLocaleString()}</td>
+                      <td><code>{c.bill_code || '—'}</code></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
-
-          {activeServices.length > 0 && (
-            <div className={`glass-drawer-card ${openDrawer === 'services' ? 'open' : ''}`}>
-              <button type="button" className="glass-drawer-trigger" onClick={() => toggleDrawer('services')}>
-                <span className="glass-drawer-title">
-                  <Layers size={16} /> Active SLTMobitel Services
-                  <span className="glass-count-pill">{activeServices.length}</span>
-                </span>
-                {openDrawer === 'services' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
-              {openDrawer === 'services' && (
-                <div className="glass-drawer-body">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Service Type</th>
-                        <th>Plan / Name</th>
-                        <th>Service ID</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {activeServices.map((s, idx) => (
-                        <tr key={`${s.service_id}-${idx}`}>
-                          <td><strong>{s.type}</strong></td>
-                          <td>{s.name}</td>
-                          <td><code>{s.service_id || '—'}</code></td>
-                          <td><strong style={{ color: '#50b848' }}>{s.status}</strong></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+          </div>
         </div>
       )}
 
-      {/* Current & Previous Tickets Summary */}
+      {/* Clean Support Tickets Summary */}
       {subTab === 'overview' && profile && (
         <div className="panel-card">
           <h3>
-            <Activity size={18} /> Your Support Tickets (Current &amp; Previous)
+            <Activity size={18} /> Support Tickets
           </h3>
 
-          <div style={{ marginBottom: '1.15rem' }}>
-            <h4 style={{ fontSize: '0.84rem', color: '#38bdf8', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
-              Current Active Tickets ({profile.current_tickets?.length || 0})
-            </h4>
-            {profile.current_tickets?.length > 0 ? (
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Ticket ID</th>
-                    <th>Fault &amp; Service</th>
-                    <th>Status</th>
-                    <th>Assigned Officer</th>
-                    <th>Priority / SLA</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {profile.current_tickets.map((t) => (
-                    <tr
-                      key={t.ticket_id}
-                      onClick={() => setSelectedTicket(selectedTicket?.ticket_id === t.ticket_id ? null : t)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <td><code>{t.ticket_id}</code></td>
-                      <td>
-                        <strong>{t.fault_category || 'General'}</strong>
-                        <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{t.service_type}</div>
-                      </td>
-                      <td><strong>{t.status}</strong></td>
-                      <td>{t.assigned_officer || 'Pending'}</td>
-                      <td>{t.priority}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p style={{ fontSize: '0.86rem', color: '#64748b' }}>
-                You have no active fault tickets at the moment.
-              </p>
-            )}
-          </div>
+          {currentTickets.length === 0 && previousTickets.length === 0 ? (
+            <p style={{ fontSize: '0.86rem', color: '#94a3b8', margin: 0 }}>
+              No open or recent fault tickets on this connection.
+            </p>
+          ) : (
+            <>
+              {currentTickets.length > 0 && (
+                <div style={{ marginBottom: previousTickets.length > 0 ? '1.15rem' : 0 }}>
+                  <h4 style={{ fontSize: '0.82rem', color: '#38bdf8', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
+                    Active Tickets ({currentTickets.length})
+                  </h4>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Ticket ID</th>
+                        <th>Fault &amp; Service</th>
+                        <th>Status</th>
+                        <th>Assigned Officer</th>
+                        <th>Priority / SLA</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {currentTickets.map((t) => (
+                        <tr
+                          key={t.ticket_id}
+                          onClick={() => setSelectedTicket(selectedTicket?.ticket_id === t.ticket_id ? null : t)}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <td><code>{t.ticket_id}</code></td>
+                          <td>
+                            <strong>{t.fault_category || 'General'}</strong>
+                            <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{t.service_type}</div>
+                          </td>
+                          <td><strong>{t.status}</strong></td>
+                          <td>{t.assigned_officer || 'Pending'}</td>
+                          <td>{t.priority || 'Normal'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
-          <div>
-            <h4 style={{ fontSize: '0.84rem', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
-              Previous Resolved Tickets ({profile.previous_tickets?.length || 0})
-            </h4>
-            {profile.previous_tickets?.length > 0 ? (
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Ticket ID</th>
-                    <th>Fault &amp; Service</th>
-                    <th>Status</th>
-                    <th>Handled By</th>
-                    <th>Summary</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {profile.previous_tickets.map((t) => (
-                    <tr
-                      key={t.ticket_id}
-                      onClick={() => setSelectedTicket(selectedTicket?.ticket_id === t.ticket_id ? null : t)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <td><code>{t.ticket_id}</code></td>
-                      <td>{t.fault_category || 'General'} · {t.service_type}</td>
-                      <td><strong style={{ color: '#00a859' }}>{t.status}</strong></td>
-                      <td>{t.assigned_officer || 'SLT Ops'}</td>
-                      <td>{t.issue_description}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p style={{ fontSize: '0.86rem', color: '#64748b' }}>
-                No previous resolved tickets found for this connection.
-              </p>
-            )}
-          </div>
+              {previousTickets.length > 0 && (
+                <div>
+                  <h4 style={{ fontSize: '0.82rem', color: '#94a3b8', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
+                    Resolved Tickets ({previousTickets.length})
+                  </h4>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Ticket ID</th>
+                        <th>Fault &amp; Service</th>
+                        <th>Status</th>
+                        <th>Handled By</th>
+                        <th>Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previousTickets.map((t) => (
+                        <tr
+                          key={t.ticket_id}
+                          onClick={() => setSelectedTicket(selectedTicket?.ticket_id === t.ticket_id ? null : t)}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <td><code>{t.ticket_id}</code></td>
+                          <td>{t.fault_category || 'General'} · {t.service_type}</td>
+                          <td><strong style={{ color: '#00a859' }}>{t.status}</strong></td>
+                          <td>{t.assigned_officer || 'SLT Ops'}</td>
+                          <td>{t.issue_description}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
 
           {selectedTicket && (
             <div className="review-box" style={{ marginTop: '0.9rem' }}>
